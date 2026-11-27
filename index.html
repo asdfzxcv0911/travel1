@@ -480,7 +480,7 @@
              <!-- 補回唯讀模式提示標籤 -->
              <span v-if="!isEditor" class="bg-blue-900/50 text-blue-300 border border-blue-800 px-2 py-0.5 rounded text-[10px] md:text-xs font-bold shadow-sm">👁 唯讀預覽中</span>
              
-             <span v-if="isEditor" class="text-[10px] md:text-xs font-bold text-gray-400 hidden sm:inline mr-1">版本: v74</span>
+             <span v-if="isEditor" class="text-[10px] md:text-xs font-bold text-gray-400 hidden sm:inline mr-1">版本: v75</span>
              <span v-if="isEditor" class="text-[10px] md:text-xs font-bold hidden sm:inline mr-1" :class="saveStatus.includes('正在') ? 'animate-pulse text-yellow-400' : 'text-green-400'">{{ saveStatus }}</span>
           </div>
           
@@ -924,6 +924,249 @@
           <div class="p-5 text-gray-700 text-sm whitespace-pre-line leading-relaxed max-h-[60vh] overflow-y-auto">
             {{ activeMemo }}
           </div>
+        </div>
+      </div>
+
+      <!-- 🎙️ v75 雙向即時對話翻譯機全螢幕 Modal -->
+      <div v-if="showConversationModal" class="fixed inset-0 bg-gray-900/80 z-[700] flex justify-center items-center sm:p-4 animate-fade-in backdrop-blur-sm">
+        <div class="bg-gray-50 w-full h-full sm:h-[90vh] sm:max-w-lg sm:rounded-3xl overflow-hidden shadow-2xl flex flex-col relative">
+          
+          <!-- 頂部控制列 -->
+          <div class="bg-gradient-to-r from-indigo-600 to-blue-600 px-4 py-3 text-white flex items-center justify-between gap-2 shrink-0 shadow-md z-10">
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="text-xl">🎙️</span>
+              <div class="truncate">
+                <h3 class="font-black text-sm md:text-base leading-tight">雙向即時對話翻譯</h3>
+                <div class="flex items-center gap-1.5 mt-0.5">
+                  <span class="text-[10px] font-bold text-indigo-100">🇹🇼 中文 ⇄</span>
+                  <select v-model="phraseLang" class="bg-white/20 hover:bg-white/30 text-white text-[11px] font-black rounded px-1.5 py-0.5 outline-none cursor-pointer">
+                    <option v-for="l in phraseLanguages" :key="l.code" :value="l.code" class="text-gray-800">{{ l.flag }} {{ l.name }}</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div class="flex items-center gap-1.5 shrink-0">
+              <!-- 自動播報開關 -->
+              <button @click="convAutoSpeak = !convAutoSpeak"
+                      :class="['px-2.5 py-1.5 rounded-xl text-[11px] font-black transition-all flex items-center gap-1 border',
+                               convAutoSpeak ? 'bg-amber-400 text-gray-900 border-amber-300 shadow-sm' : 'bg-white/15 text-white/80 border-white/20']"
+                      title="翻譯完成自動唸出來">
+                <span>{{ convAutoSpeak ? '🔊' : '🔇' }}</span>
+                <span class="hidden sm:inline">{{ convAutoSpeak ? '自動唸' : '靜音' }}</span>
+              </button>
+
+              <!-- 面對面 180° 翻轉切換 -->
+              <button @click="convFaceToFace = !convFaceToFace"
+                      :class="['px-2.5 py-1.5 rounded-xl text-[11px] font-black transition-all flex items-center gap-1 border',
+                               convFaceToFace ? 'bg-emerald-400 text-gray-900 border-emerald-300 shadow-sm' : 'bg-white/15 text-white border-white/20 hover:bg-white/25']"
+                      title="面對面 180° 翻轉分割畫面">
+                <span>🔄</span>
+                <span>面對面</span>
+              </button>
+
+              <!-- 清空對話 -->
+              <button v-if="convMessages.length > 0" @click="clearConvMessages"
+                      class="w-8 h-8 rounded-xl bg-white/15 hover:bg-red-500/80 text-white flex items-center justify-center text-sm transition-colors"
+                      title="清空對話紀錄">
+                🗑️
+              </button>
+
+              <!-- 關閉視窗 -->
+              <button @click="closeConversationModal"
+                      class="w-8 h-8 rounded-xl bg-white/15 hover:bg-white/30 text-white flex items-center justify-center text-lg font-bold transition-colors">
+                ✕
+              </button>
+            </div>
+          </div>
+
+          <!-- 錯誤/提示橫幅 -->
+          <div v-if="convError" class="bg-amber-50 border-b border-amber-200 px-4 py-2 text-xs font-bold text-amber-800 flex items-center justify-between gap-2 shrink-0">
+            <span>⚠️ {{ convError }}</span>
+            <button @click="convError = ''" class="text-amber-500 hover:text-amber-700 font-black">✕</button>
+          </div>
+
+          <!-- ==================== 模式一：🔄 面對面 180° 翻轉分割模式 ==================== -->
+          <div v-if="convFaceToFace" class="flex-1 flex flex-col overflow-hidden bg-gray-100">
+            <!-- 上半部：給對方看 (旋轉 180 度) -->
+            <div class="flex-1 rotate-180 bg-white border-t-4 border-indigo-500 p-4 flex flex-col justify-between overflow-hidden relative">
+              <div class="flex items-center justify-between text-xs font-black text-indigo-600">
+                <span class="bg-indigo-50 px-2.5 py-1 rounded-full border border-indigo-100">{{ currentLangObj.flag }} {{ currentLangObj.name }}</span>
+                <button v-if="latestConvMsg" @click="speakPhrase(latestConvMsg.side === 'me' ? latestConvMsg.translatedText : latestConvMsg.srcText, phraseLang)"
+                        class="bg-indigo-50 hover:bg-indigo-100 text-indigo-700 px-3 py-1 rounded-full font-bold flex items-center gap-1">
+                  <span>🔊</span><span>重播</span>
+                </button>
+              </div>
+
+              <div class="my-auto py-2 text-center overflow-y-auto hide-scrollbar">
+                <div v-if="convListeningSide === 'other'" class="text-emerald-600 font-black text-lg animate-pulse">
+                  🎙️ Listening... {{ convInterimText }}
+                </div>
+                <div v-else-if="convTranslating" class="text-indigo-500 font-bold text-base animate-pulse">
+                  ⏳ Translating...
+                </div>
+                <template v-else-if="latestConvMsg">
+                  <div class="text-2xl sm:text-3xl font-black text-gray-900 leading-snug break-words">
+                    {{ latestConvMsg.side === 'me' ? latestConvMsg.translatedText : latestConvMsg.srcText }}
+                  </div>
+                  <div class="text-xs font-bold text-gray-400 mt-2">
+                    {{ latestConvMsg.side === 'me' ? latestConvMsg.srcText : latestConvMsg.translatedText }}
+                  </div>
+                </template>
+                <div v-else class="text-gray-400 font-bold text-sm">
+                  Tap the button below to speak ({{ currentLangObj.name }})
+                </div>
+              </div>
+
+              <button @click="toggleConvVoice('other')"
+                      :class="['w-full py-3.5 rounded-2xl font-black text-base shadow-md transition-all active:scale-95 flex items-center justify-center gap-2',
+                               convListeningSide === 'other' ? 'bg-red-500 text-white animate-pulse' : 'bg-emerald-500 hover:bg-emerald-600 text-white']">
+                <span class="text-xl">{{ convListeningSide === 'other' ? '⏹️' : '🎙️' }}</span>
+                <span>{{ convListeningSide === 'other' ? '停止錄音 (Stop)' : `${currentLangObj.flag} 對方說${currentLangObj.name}` }}</span>
+              </button>
+            </div>
+
+            <!-- 下半部：給我看 (正常方向) -->
+            <div class="flex-1 bg-indigo-50/40 p-4 flex flex-col justify-between overflow-hidden relative">
+              <div class="flex items-center justify-between text-xs font-black text-blue-600">
+                <span class="bg-blue-50 px-2.5 py-1 rounded-full border border-blue-200">🇹🇼 中文 (我方)</span>
+                <button v-if="latestConvMsg" @click="speakPhrase(latestConvMsg.side === 'me' ? latestConvMsg.srcText : latestConvMsg.translatedText, 'zh-TW')"
+                        class="bg-white hover:bg-blue-50 text-blue-700 border border-blue-200 px-3 py-1 rounded-full font-bold flex items-center gap-1 shadow-sm">
+                  <span>🔊</span><span>重播</span>
+                </button>
+              </div>
+
+              <div class="my-auto py-2 text-center overflow-y-auto hide-scrollbar">
+                <div v-if="convListeningSide === 'me'" class="text-blue-600 font-black text-lg animate-pulse">
+                  🎙️ 正在聆聽您說中文... {{ convInterimText }}
+                </div>
+                <div v-else-if="convTranslating" class="text-indigo-500 font-bold text-base animate-pulse">
+                  ⏳ 翻譯中...
+                </div>
+                <template v-else-if="latestConvMsg">
+                  <div class="text-2xl sm:text-3xl font-black text-gray-900 leading-snug break-words">
+                    {{ latestConvMsg.side === 'me' ? latestConvMsg.srcText : latestConvMsg.translatedText }}
+                  </div>
+                  <div class="text-xs font-bold text-indigo-500 mt-2">
+                    {{ latestConvMsg.side === 'me' ? latestConvMsg.translatedText : latestConvMsg.srcText }}
+                  </div>
+                </template>
+                <div v-else class="text-gray-400 font-bold text-sm">
+                  點擊下方按鈕開始說話，手機平放桌面上即可面對面溝通
+                </div>
+              </div>
+
+              <button @click="toggleConvVoice('me')"
+                      :class="['w-full py-3.5 rounded-2xl font-black text-base shadow-md transition-all active:scale-95 flex items-center justify-center gap-2',
+                               convListeningSide === 'me' ? 'bg-red-500 text-white animate-pulse' : 'bg-blue-600 hover:bg-blue-700 text-white']">
+                <span class="text-xl">{{ convListeningSide === 'me' ? '⏹️' : '🎙️' }}</span>
+                <span>{{ convListeningSide === 'me' ? '點擊結束說話' : '🇹🇼 我說中文' }}</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- ==================== 模式二：💬 聊天室雙語氣泡模式 ==================== -->
+          <template v-else>
+            <!-- 中間對話氣泡捲動區 -->
+            <div id="convChatContainer" class="flex-1 overflow-y-auto p-4 space-y-3 bg-gray-100/80">
+              <div v-if="convMessages.length === 0 && !convListeningSide" class="h-full flex flex-col items-center justify-center text-center px-6 text-gray-400 space-y-3">
+                <div class="w-16 h-16 rounded-full bg-indigo-100 text-indigo-500 flex items-center justify-center text-3xl shadow-inner">🗣️</div>
+                <p class="font-black text-gray-600 text-base">隨時開始雙向語音口譯！</p>
+                <p class="text-xs font-bold leading-relaxed">
+                  按下左下角 <span class="text-blue-600">🇹🇼 我說中文</span> 或右下角 <span class="text-emerald-600">{{ currentLangObj.flag }} 對方說{{ currentLangObj.name }}</span> 即可即時互譯並自動唸出。<br>
+                  平放櫃檯時可按右上角 <span class="text-emerald-600">🔄 面對面</span> 翻轉畫面！
+                </p>
+              </div>
+
+              <!-- 對話氣泡列表 -->
+              <div v-for="msg in convMessages" :key="msg.id" :class="['flex flex-col', msg.side === 'me' ? 'items-end' : 'items-start']">
+                <div :class="['max-w-[88%] rounded-2xl p-3.5 shadow-sm space-y-1.5 relative',
+                              msg.side === 'me' ? 'bg-blue-600 text-white rounded-br-sm' : 'bg-white text-gray-800 border border-gray-200 rounded-bl-sm']">
+                  <!-- 原文 -->
+                  <div :class="['text-xs font-bold', msg.side === 'me' ? 'text-blue-100' : 'text-gray-400']">
+                    {{ msg.side === 'me' ? '🇹🇼 我：' : `${currentLangObj.flag} 對方：` }}{{ msg.srcText }}
+                  </div>
+                  <!-- 譯文 -->
+                  <div class="text-base sm:text-lg font-black leading-snug break-words">
+                    {{ msg.translatedText }}
+                  </div>
+                  <!-- 操作列：重播與放大字卡 -->
+                  <div :class="['flex items-center justify-end gap-1.5 pt-1 border-t', msg.side === 'me' ? 'border-white/20' : 'border-gray-100']">
+                    <button @click="speakPhrase(msg.translatedText, msg.targetLang)"
+                            :class="['px-2.5 py-1 rounded-lg text-[11px] font-black flex items-center gap-1 transition-colors',
+                                     msg.side === 'me' ? 'bg-white/20 hover:bg-white/30 text-white' : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700']">
+                      <span>🔊</span><span>重播</span>
+                    </button>
+                    <button @click="activePhraseCard = { zh: msg.side === 'me' ? msg.srcText : msg.translatedText, target: msg.side === 'me' ? msg.translatedText : msg.srcText, romaji: '', lang: phraseLang }"
+                            :class="['px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-colors',
+                                     msg.side === 'me' ? 'bg-black/20 hover:bg-black/30 text-white' : 'bg-gray-100 hover:bg-gray-200 text-gray-700']">
+                      <span>🔍</span><span>放大字卡</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 即時收音狀態氣泡 -->
+              <div v-if="convListeningSide" :class="['flex', convListeningSide === 'me' ? 'justify-end' : 'justify-start']">
+                <div class="bg-amber-50 border-2 border-amber-300 text-amber-900 rounded-2xl px-4 py-3 text-sm font-black shadow-sm animate-pulse max-w-[85%]">
+                  🎙️ {{ convListeningSide === 'me' ? '正在聽您說中文...' : `正在聽對方說${currentLangObj.name}...` }}
+                  <span v-if="convInterimText" class="block text-xs font-bold text-amber-700 mt-1">「{{ convInterimText }}」</span>
+                </div>
+              </div>
+
+              <!-- 翻譯中狀態 -->
+              <div v-if="convTranslating" class="flex justify-center">
+                <span class="bg-white border border-indigo-100 text-indigo-600 px-3 py-1 rounded-full text-xs font-black shadow-sm animate-pulse">
+                  ✨ 正在即時翻譯中...
+                </span>
+              </div>
+            </div>
+
+            <!-- 備用打字輸入列 (環境吵雜時可切換使用) -->
+            <div v-if="convShowKeyboard" class="bg-white border-t border-gray-200 p-3 flex flex-col gap-2 shrink-0">
+              <div class="flex items-center gap-1.5">
+                <button @click="convTextSide = 'me'" :class="['flex-1 py-1 rounded-lg text-xs font-black border', convTextSide === 'me' ? 'bg-blue-600 text-white border-blue-600' : 'bg-gray-50 text-gray-600 border-gray-200']">
+                  🇹🇼 我打中文 ➔ {{ currentLangObj.name }}
+                </button>
+                <button @click="convTextSide = 'other'" :class="['flex-1 py-1 rounded-lg text-xs font-black border', convTextSide === 'other' ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-gray-50 text-gray-600 border-gray-200']">
+                  {{ currentLangObj.flag }} 對方打{{ currentLangObj.name }} ➔ 中文
+                </button>
+              </div>
+              <div class="flex gap-2">
+                <input type="text" v-model="convTextInput" @keyup.enter="sendConvText"
+                       :placeholder="convTextSide === 'me' ? '輸入中文句子...' : `請對方輸入${currentLangObj.name}...`"
+                       class="flex-1 bg-gray-50 border border-gray-300 rounded-xl px-3 py-2 text-sm font-bold text-gray-800 outline-none focus:border-indigo-500">
+                <button @click="sendConvText" :disabled="convTranslating || !convTextInput.trim()"
+                        class="bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white px-4 py-2 rounded-xl text-xs font-black shrink-0 shadow-sm">
+                  送出
+                </button>
+              </div>
+            </div>
+
+            <!-- 底部雙向語音大按鈕列 -->
+            <div class="bg-white border-t border-gray-200 p-3 sm:p-4 flex items-center gap-2 shrink-0 shadow-[0_-4px_12px_rgba(0,0,0,0.04)]">
+              <button @click="toggleConvVoice('me')"
+                      :class="['flex-1 py-3.5 px-3 rounded-2xl font-black text-sm sm:text-base shadow-md transition-all active:scale-95 flex items-center justify-center gap-1.5',
+                               convListeningSide === 'me' ? 'bg-red-500 text-white animate-pulse' : 'bg-blue-600 hover:bg-blue-700 text-white']">
+                <span class="text-lg">{{ convListeningSide === 'me' ? '⏹️' : '🎙️' }}</span>
+                <span class="truncate">{{ convListeningSide === 'me' ? '結束說話' : '🇹🇼 我說中文' }}</span>
+              </button>
+
+              <button @click="convShowKeyboard = !convShowKeyboard"
+                      :class="['w-12 h-12 rounded-2xl border flex items-center justify-center text-lg shrink-0 transition-colors shadow-sm',
+                               convShowKeyboard ? 'bg-indigo-100 border-indigo-300 text-indigo-700' : 'bg-gray-50 border-gray-200 text-gray-600 hover:bg-gray-100']"
+                      title="切換鍵盤打字輸入">
+                ⌨️
+              </button>
+
+              <button @click="toggleConvVoice('other')"
+                      :class="['flex-1 py-3.5 px-3 rounded-2xl font-black text-sm sm:text-base shadow-md transition-all active:scale-95 flex items-center justify-center gap-1.5',
+                               convListeningSide === 'other' ? 'bg-red-500 text-white animate-pulse' : 'bg-emerald-500 hover:bg-emerald-600 text-white']">
+                <span class="text-lg">{{ convListeningSide === 'other' ? '⏹️' : '🎙️' }}</span>
+                <span class="truncate">{{ convListeningSide === 'other' ? '結束說話' : `${currentLangObj.flag} 對方說${currentLangObj.name}` }}</span>
+              </button>
+            </div>
+          </template>
         </div>
       </div>
 
@@ -2962,6 +3205,28 @@
             </div>
           </div>
 
+          <!-- v75: 🎙️ 雙向即時對話翻譯機入口按鈕 -->
+          <div class="mx-2 md:mx-0">
+            <button @click="openConversationModal"
+                    class="w-full bg-gradient-to-r from-emerald-500 via-teal-500 to-cyan-500 hover:from-emerald-600 hover:to-cyan-600 text-white rounded-2xl p-4 shadow-md hover:shadow-lg transition-all active:scale-[0.99] flex items-center justify-between gap-3">
+              <div class="flex items-center gap-3 text-left min-w-0">
+                <div class="w-12 h-12 rounded-2xl bg-white/20 backdrop-blur-sm flex items-center justify-center text-2xl shrink-0 shadow-inner">
+                  🎙️
+                </div>
+                <div class="min-w-0">
+                  <div class="text-base md:text-lg font-black leading-tight flex items-center gap-1.5">
+                    <span>開啟雙向即時對話翻譯</span>
+                    <span class="text-[10px] bg-amber-300 text-gray-900 px-2 py-0.5 rounded-full font-black">語音口譯機</span>
+                  </div>
+                  <p class="text-[11px] md:text-xs text-emerald-50 font-bold mt-0.5 truncate">
+                    🇹🇼 中文 ⇄ {{ currentLangObj.flag }} {{ currentLangObj.name }} 雙向語音互譯・自動播報・支援 🔄 面對面 180° 翻轉
+                  </p>
+                </div>
+              </div>
+              <span class="text-xl font-black bg-white/20 w-9 h-9 rounded-full flex items-center justify-center shrink-0">➔</span>
+            </button>
+          </div>
+
           <!-- 區塊一：⚡ 免金鑰即時自由翻譯機 -->
           <div class="bg-gradient-to-br from-indigo-600 to-blue-600 rounded-2xl p-4 md:p-5 text-white shadow-md mx-2 md:mx-0 space-y-3">
             <div class="flex items-center justify-between">
@@ -3282,6 +3547,18 @@
         const showEmergencyModal = ref(false);
         const showGoogleMapModal = ref(false);
         const activePhraseCard = ref(null);
+        const showConversationModal = ref(false);
+        const convMessages = ref([]);
+        const convAutoSpeak = ref(true);
+        const convFaceToFace = ref(false);
+        const convListeningSide = ref(null); // null | 'me' | 'other'
+        const convInterimText = ref('');
+        const convTranslating = ref(false);
+        const convShowKeyboard = ref(false);
+        const convTextSide = ref('me');
+        const convTextInput = ref('');
+        const convError = ref('');
+        let convRecognition = null;
         const phraseLang = ref('ja-JP');
         const speechSlow = ref(false);
         const activePhraseCategory = ref('dining');
@@ -3368,6 +3645,7 @@
                  showMarqueeModal.value ||
                  showEmergencyModal.value ||
                  showGoogleMapModal.value ||
+                 showConversationModal.value ||
                  Boolean(activePhraseCard.value);
         });
 
@@ -3675,13 +3953,170 @@
           }
         };
 
-        // --- v70: Google Maps 官方免金鑰鑲嵌與路線畫線邏輯 ---
-        const cleanSearchPlace = (name) => {
-          if (!name) return '';
-          const dest = (tripData.value.destination || '').trim();
-          const cleanName = String(name).replace(/[()（）【】「」]/g, ' ').trim();
-          if (dest && !cleanName.includes(dest)) return `${dest} ${cleanName}`;
-          return cleanName;
+        // --- v75: 雙向即時對話翻譯機 (Web Speech Recognition + 自動翻譯 + 自動播報 + 面對面 180° 模式) ---
+        const latestConvMsg = computed(() => {
+          return convMessages.value.length > 0 ? convMessages.value[convMessages.value.length - 1] : null;
+        });
+
+        const stopConvVoice = () => {
+          if (convRecognition) {
+            try { convRecognition.onend = null; convRecognition.stop(); } catch (e) {}
+            convRecognition = null;
+          }
+          convListeningSide.value = null;
+          convInterimText.value = '';
+        };
+
+        const openConversationModal = () => {
+          convError.value = '';
+          showConversationModal.value = true;
+        };
+
+        const closeConversationModal = () => {
+          stopConvVoice();
+          if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+          showConversationModal.value = false;
+        };
+
+        const clearConvMessages = () => {
+          convMessages.value = [];
+          convError.value = '';
+        };
+
+        const scrollConvToBottom = () => {
+          nextTick(() => {
+            const el = document.getElementById('convChatContainer');
+            if (el) el.scrollTop = el.scrollHeight;
+          });
+        };
+
+        const translateTextGeneral = async (text, sl, tl) => {
+          try {
+            const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(sl)}&tl=${encodeURIComponent(tl)}&dt=t&q=${encodeURIComponent(text)}`;
+            const res = await fetch(url);
+            const data = await res.json();
+            if (Array.isArray(data) && Array.isArray(data[0])) {
+              return data[0].map(part => part[0]).join('');
+            }
+            throw new Error('Fallback');
+          } catch (err) {
+            const res2 = await fetch(`https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${encodeURIComponent(sl)}|${encodeURIComponent(tl)}`);
+            const data2 = await res2.json();
+            if (data2?.responseData?.translatedText) return data2.responseData.translatedText;
+            throw new Error('Translation failed');
+          }
+        };
+
+        const handleConversationTurn = async (side, rawText) => {
+          const text = (rawText || '').trim();
+          if (!text) return;
+          convTranslating.value = true;
+          convError.value = '';
+          const targetShort = currentLangObj.value.short || 'en';
+          const sl = side === 'me' ? 'zh-TW' : targetShort;
+          const tl = side === 'me' ? targetShort : 'zh-TW';
+          const speakLang = side === 'me' ? phraseLang.value : 'zh-TW';
+
+          try {
+            const translated = await translateTextGeneral(text, sl, tl);
+            convMessages.value.push({
+              id: Math.random().toString(36).substr(2, 9),
+              side,
+              srcText: text,
+              translatedText: translated,
+              srcLang: side === 'me' ? 'zh-TW' : phraseLang.value,
+              targetLang: speakLang
+            });
+            scrollConvToBottom();
+            if (convAutoSpeak.value && translated) {
+              speakPhrase(translated, speakLang);
+            }
+          } catch (e) {
+            convError.value = '翻譯線路暫時忙碌中，請再試一次。';
+          } finally {
+            convTranslating.value = false;
+          }
+        };
+
+        const toggleConvVoice = (side) => {
+          if (convListeningSide.value === side) {
+            // 若已經在錄音，點擊則手動結束
+            if (convRecognition) {
+              try { convRecognition.stop(); } catch (e) {}
+            }
+            return;
+          }
+          stopConvVoice();
+          if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+
+          const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+          if (!SpeechRec) {
+            convError.value = '此瀏覽器不支援語音辨識（若在 LINE 內開啟，請改用 Chrome 或 Safari），已為您開啟鍵盤輸入！';
+            convShowKeyboard.value = true;
+            convFaceToFace.value = false;
+            return;
+          }
+
+          try {
+            const rec = new SpeechRec();
+            rec.lang = side === 'me' ? 'zh-TW' : phraseLang.value;
+            rec.interimResults = true;
+            rec.continuous = false;
+            rec.maxAlternatives = 1;
+
+            let finalTranscript = '';
+            convRecognition = rec;
+            convListeningSide.value = side;
+            convInterimText.value = '';
+            convError.value = '';
+            scrollConvToBottom();
+
+            rec.onresult = (event) => {
+              let interim = '';
+              for (let i = event.resultIndex; i < event.results.length; i++) {
+                const t = event.results[i][0].transcript;
+                if (event.results[i].isFinal) {
+                  finalTranscript += t;
+                } else {
+                  interim += t;
+                }
+              }
+              convInterimText.value = finalTranscript || interim;
+            };
+
+            rec.onerror = (event) => {
+              if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+                convError.value = '未取得麥克風權限！請允許瀏覽器使用麥克風，或改點 ⌨️ 用打字翻譯。';
+              } else if (event.error === 'no-speech') {
+                convError.value = '沒有聽到聲音喔，請靠近麥克風再試一次。';
+              } else if (event.error !== 'aborted') {
+                convError.value = `語音收音中斷 (${event.error})，請再試一次。`;
+              }
+              stopConvVoice();
+            };
+
+            rec.onend = () => {
+              const spoken = (finalTranscript || convInterimText.value || '').trim();
+              convRecognition = null;
+              convListeningSide.value = null;
+              convInterimText.value = '';
+              if (spoken) {
+                handleConversationTurn(side, spoken);
+              }
+            };
+
+            rec.start();
+          } catch (err) {
+            convError.value = '無法啟動麥克風，請改用 Safari / Chrome 開啟或點擊 ⌨️ 鍵盤輸入。';
+            stopConvVoice();
+          }
+        };
+
+        const sendConvText = async () => {
+          const text = convTextInput.value.trim();
+          if (!text) return;
+          convTextInput.value = '';
+          await handleConversationTurn(convTextSide.value, text);
         };
 
         const currentMapDaySpots = computed(() => {
@@ -5481,8 +5916,8 @@
           currentMapDaySpots, viewSingleSpotOnMap, viewSegmentRouteOnMap, selectMapDay, openGoogleMapModal, openGoogleMapForItem, applyCustomMapSearch, googleMapEmbedUrl, externalGoogleMapsUrl, fullDayMultiStopUrl,
           phraseLanguages, phraseCategories, phraseLang, speechSlow, activePhraseCategory, currentLangObj, currentPhraseList,
           activePhraseCard, speakPhrase, translateInput, translateOutput, translating, runInstantTranslate, saveTranslatedToCustom, newCustomPhrase, addCustomPhraseManual, removeCustomPhrase,
-          handleTouchStart, handleTouchMove, handleTouchEnd, prevImage, nextImage,
-          imgZoom, imgPanX, imgPanY, isDraggingImg, resetImgZoom, closeActiveImage, zoomInImg, zoomOutImg, toggleDoubleClickZoom, handleImageWheel, handleMouseDown, handleMouseMove, handleMouseUp,
+          showConversationModal, convMessages, convAutoSpeak, convFaceToFace, convListeningSide, convInterimText, convTranslating, convShowKeyboard, convTextSide, convTextInput, convError, latestConvMsg,
+          openConversationModal, closeConversationModal, clearConvMessages, toggleConvVoice, sendConvText,
           alertDialog, confirmDialog, customAlert, customConfirm,
           stayOptions, formatStayTime, toggleMenu, getTransitIcon, formatDuration,
           calculateRelativeDays, splitDateRange, calculateNights, getHotelsForDay, getTransportsForDay,
