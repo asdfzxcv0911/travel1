@@ -480,7 +480,7 @@
              <!-- 補回唯讀模式提示標籤 -->
              <span v-if="!isEditor" class="bg-blue-900/50 text-blue-300 border border-blue-800 px-2 py-0.5 rounded text-[10px] md:text-xs font-bold shadow-sm">👁 唯讀預覽中</span>
              
-             <span v-if="isEditor" class="text-[10px] md:text-xs font-bold text-gray-400 hidden sm:inline mr-1">版本: v76</span>
+             <span v-if="isEditor" class="text-[10px] md:text-xs font-bold text-gray-400 hidden sm:inline mr-1">版本: v77</span>
              <span v-if="isEditor" class="text-[10px] md:text-xs font-bold hidden sm:inline mr-1" :class="saveStatus.includes('正在') ? 'animate-pulse text-yellow-400' : 'text-green-400'">{{ saveStatus }}</span>
           </div>
           
@@ -498,6 +498,11 @@
                </template>
              </button>
              
+             <!-- v77: 離線 PDF 手冊匯出按鈕 (位於複製分享網址與匯出文字中間) -->
+             <button @click="openPdfExportModal" class="bg-sky-600 hover:bg-sky-700 text-white px-2 py-1 md:px-3 md:py-1 rounded font-bold shadow-sm flex items-center gap-1 transition-colors border border-sky-500" title="產生飛航離線手冊並另存為 PDF">
+               📄 <span class="hidden sm:inline">離線 PDF</span><span class="sm:hidden">PDF</span>
+             </button>
+
              <!-- 設定匯出文字按鈕僅在編輯模式顯示 -->
              <button v-if="isEditor" @click="exportToText" class="bg-gray-700 hover:bg-gray-600 text-white px-2 py-1 md:px-3 md:py-1 rounded font-bold shadow-sm flex items-center gap-1 transition-colors border border-gray-600">
                📄 <span class="hidden sm:inline">匯出文字</span><span class="sm:hidden">匯出</span>
@@ -642,6 +647,111 @@
           <div class="px-5 py-3 border-t border-gray-100 bg-white flex justify-between items-center shrink-0">
             <span class="text-xs font-bold text-gray-500">{{ companionSummaryText || '共 0 人' }}</span>
             <button @click="showCompanionModal = false" class="px-5 py-2 theme-bg text-white rounded-xl font-bold text-xs shadow-sm">完成</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 📄 v77 飛航離線手冊 (PDF) 匯出設定 Modal -->
+      <div v-if="showPdfExportModal" class="fixed inset-0 bg-black/60 z-[650] flex justify-center items-center p-4 animate-fade-in backdrop-blur-sm" @click.self="showPdfExportModal = false">
+        <div class="bg-white rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl flex flex-col max-h-[88vh] animate-modal-bounce">
+          <div class="bg-gradient-to-r from-sky-600 to-blue-600 px-5 py-4 flex justify-between items-center text-white shrink-0">
+            <div>
+              <h3 class="font-black text-base md:text-lg flex items-center gap-2">📄 產生飛航離線手冊 (PDF)</h3>
+              <p class="text-[11px] text-sky-100 font-bold mt-0.5">出發前存成 PDF 放在手機裡，飛機上無網路也能秒開查看</p>
+            </div>
+            <button @click="showPdfExportModal = false" class="text-white/80 hover:text-white text-xl font-bold px-1">✕</button>
+          </div>
+
+          <div class="p-5 overflow-y-auto hide-scrollbar flex-1 bg-gray-50 space-y-4">
+            <!-- 圖片模式選擇 -->
+            <div class="bg-white p-4 rounded-xl border border-gray-200 shadow-sm space-y-2.5">
+              <h4 class="text-xs font-black text-gray-800">🖼️ 選擇圖片呈現模式</h4>
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <button type="button" @click="pdfOptions.imageMode = 'light'"
+                        :class="['p-2.5 rounded-xl border text-left transition-all',
+                                 pdfOptions.imageMode === 'light' ? 'bg-sky-50 border-sky-500 ring-2 ring-sky-200' : 'bg-gray-50 border-gray-200 hover:bg-gray-100']">
+                  <div class="text-xs font-black text-gray-800">📄 輕量實用版</div>
+                  <div class="text-[10px] font-bold text-gray-500 mt-0.5">只印 QR Code、憑證與票券圖（推薦）</div>
+                </button>
+                <button type="button" @click="pdfOptions.imageMode = 'full'"
+                        :class="['p-2.5 rounded-xl border text-left transition-all',
+                                 pdfOptions.imageMode === 'full' ? 'bg-sky-50 border-sky-500 ring-2 ring-sky-200' : 'bg-gray-50 border-gray-200 hover:bg-gray-100']">
+                  <div class="text-xs font-black text-gray-800">🖼️ 完整圖文版</div>
+                  <div class="text-[10px] font-bold text-gray-500 mt-0.5">連同景點封面照與商品圖一起印出</div>
+                </button>
+                <button type="button" @click="pdfOptions.imageMode = 'none'"
+                        :class="['p-2.5 rounded-xl border text-left transition-all',
+                                 pdfOptions.imageMode === 'none' ? 'bg-sky-50 border-sky-500 ring-2 ring-sky-200' : 'bg-gray-50 border-gray-200 hover:bg-gray-100']">
+                  <div class="text-xs font-black text-gray-800">📝 純文字極速版</div>
+                  <div class="text-[10px] font-bold text-gray-500 mt-0.5">不印任何圖片，檔案最小頁數最省</div>
+                </button>
+              </div>
+            </div>
+
+            <!-- 勾選要匯出的模組 -->
+            <div class="bg-white p-4 rounded-xl border border-gray-200 shadow-sm space-y-3">
+              <div class="flex items-center justify-between border-b border-gray-100 pb-2">
+                <h4 class="text-xs font-black text-gray-800">📋 自由勾選要打包的內容</h4>
+                <div class="flex gap-1.5">
+                  <button type="button" @click="setPdfSectionsPreset('default')" class="text-[10px] font-bold px-2 py-1 rounded-lg bg-sky-50 text-sky-700 hover:bg-sky-100 border border-sky-200">常用預設</button>
+                  <button type="button" @click="setPdfSectionsPreset('all')" class="text-[10px] font-bold px-2 py-1 rounded-lg bg-gray-100 text-gray-700 hover:bg-gray-200 border border-gray-200">全部勾選</button>
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <label class="flex items-center gap-2 p-2.5 rounded-xl border border-gray-200 bg-gray-50 hover:bg-sky-50/40 cursor-pointer">
+                  <input type="checkbox" v-model="pdfOptions.sections.overview" class="accent-sky-600 w-4 h-4 shrink-0">
+                  <span class="text-xs font-bold text-gray-700">📌 封面與旅程總覽 (含成員)</span>
+                </label>
+                <label class="flex items-center gap-2 p-2.5 rounded-xl border border-gray-200 bg-gray-50 hover:bg-sky-50/40 cursor-pointer">
+                  <input type="checkbox" v-model="pdfOptions.sections.flights" class="accent-sky-600 w-4 h-4 shrink-0">
+                  <span class="text-xs font-bold text-gray-700">✈️ 航班與旅客座位明細</span>
+                </label>
+                <label class="flex items-center gap-2 p-2.5 rounded-xl border border-gray-200 bg-gray-50 hover:bg-sky-50/40 cursor-pointer">
+                  <input type="checkbox" v-model="pdfOptions.sections.emergency" class="accent-sky-600 w-4 h-4 shrink-0">
+                  <span class="text-xs font-bold text-gray-700">🛂 入境卡小抄 ＆ QR Code</span>
+                </label>
+                <label class="flex items-center gap-2 p-2.5 rounded-xl border border-gray-200 bg-gray-50 hover:bg-sky-50/40 cursor-pointer">
+                  <input type="checkbox" v-model="pdfOptions.sections.accommodations" class="accent-sky-600 w-4 h-4 shrink-0">
+                  <span class="text-xs font-bold text-gray-700">🏨 住宿資訊 (含中英文名/憑證)</span>
+                </label>
+                <label class="flex items-center gap-2 p-2.5 rounded-xl border border-gray-200 bg-gray-50 hover:bg-sky-50/40 cursor-pointer">
+                  <input type="checkbox" v-model="pdfOptions.sections.transports" class="accent-sky-600 w-4 h-4 shrink-0">
+                  <span class="text-xs font-bold text-gray-700">🚅 交通票券 ＆ 租車明細</span>
+                </label>
+                <label class="flex items-center gap-2 p-2.5 rounded-xl border border-gray-200 bg-gray-50 hover:bg-sky-50/40 cursor-pointer">
+                  <input type="checkbox" v-model="pdfOptions.sections.itinerary" class="accent-sky-600 w-4 h-4 shrink-0">
+                  <span class="text-xs font-bold text-gray-700">📅 每日行程 (自動展開筆記/備案)</span>
+                </label>
+                <label class="flex items-center gap-2 p-2.5 rounded-xl border border-gray-200 bg-gray-50 hover:bg-sky-50/40 cursor-pointer">
+                  <input type="checkbox" v-model="pdfOptions.sections.luggage" class="accent-sky-600 w-4 h-4 shrink-0">
+                  <span class="text-xs font-bold text-gray-700">🎒 行李清單</span>
+                </label>
+                <label class="flex items-center gap-2 p-2.5 rounded-xl border border-gray-200 bg-gray-50 hover:bg-sky-50/40 cursor-pointer">
+                  <input type="checkbox" v-model="pdfOptions.sections.shopping" class="accent-sky-600 w-4 h-4 shrink-0">
+                  <span class="text-xs font-bold text-gray-700">🛍️ 必買伴手禮 ＆ 代購清單</span>
+                </label>
+                <label class="flex items-center gap-2 p-2.5 rounded-xl border border-gray-200 bg-gray-50 hover:bg-sky-50/40 cursor-pointer">
+                  <input type="checkbox" v-model="pdfOptions.sections.expenses" class="accent-sky-600 w-4 h-4 shrink-0">
+                  <span class="text-xs font-bold text-gray-700">💸 花費預算明細 (印給親友可不勾)</span>
+                </label>
+                <label class="flex items-center gap-2 p-2.5 rounded-xl border border-gray-200 bg-gray-50 hover:bg-sky-50/40 cursor-pointer">
+                  <input type="checkbox" v-model="pdfOptions.sections.phrases" class="accent-sky-600 w-4 h-4 shrink-0">
+                  <span class="text-xs font-bold text-gray-700">🗣️ 常用旅遊會話小抄</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="bg-amber-50 border border-amber-200 rounded-xl p-3 text-[11px] font-bold text-amber-800 leading-relaxed">
+              💡 <b>存檔小秘訣：</b>點擊下方按鈕後會開啟專屬排版的旅遊手冊視窗。請在列印視窗將目的地選為「<b>另存為 PDF</b>」（iPhone Safari 於列印預覽畫面雙指往外拉大即可儲存 PDF），再存到手機檔案或傳到 LINE Keep 就能離線秒開！
+            </div>
+          </div>
+
+          <div class="px-5 py-3.5 border-t border-gray-100 bg-white flex justify-end gap-2 shrink-0">
+            <button type="button" @click="showPdfExportModal = false" class="px-4 py-2 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-xl font-bold text-xs transition-colors">取消</button>
+            <button type="button" @click="generateOfflinePdf" class="px-5 py-2 bg-sky-600 hover:bg-sky-700 text-white rounded-xl font-black text-xs md:text-sm shadow-md transition-colors flex items-center gap-1.5">
+              <span>🖨️</span><span>產生手冊並匯出 PDF</span>
+            </button>
           </div>
         </div>
       </div>
@@ -1270,110 +1380,6 @@
         </div>
       </div>
 
-      <!-- 🗺️ v70 Google Maps 內嵌地圖 ＆ 路線畫線 Modal -->
-      <div v-if="showGoogleMapModal" class="fixed inset-0 bg-black/60 z-[650] flex justify-center items-center p-2 sm:p-4 animate-fade-in backdrop-blur-sm" @click.self="showGoogleMapModal = false">
-        <div class="bg-white rounded-2xl w-full max-w-4xl overflow-hidden shadow-2xl flex flex-col h-[88vh] animate-modal-bounce">
-          <!-- 標題列 -->
-          <div class="bg-gradient-to-r from-emerald-600 to-teal-600 px-4 py-3 flex justify-between items-center text-white shrink-0">
-            <div class="flex items-center gap-2 min-w-0">
-              <span class="text-xl">🗺️</span>
-              <div class="truncate">
-                <h3 class="font-black text-sm md:text-base leading-tight truncate">Google 地圖預覽 ＆ 行程路線圖</h3>
-                <p class="text-[10px] text-emerald-100 font-bold truncate">點選景點看單點位置，點選景點中間的「🚗 路線」直接畫出兩點導航路線</p>
-              </div>
-            </div>
-            <div class="flex items-center gap-2 shrink-0">
-              <a v-if="fullDayMultiStopUrl" :href="fullDayMultiStopUrl" target="_blank"
-                 class="bg-amber-400 hover:bg-amber-300 text-gray-900 font-black px-2.5 py-1.5 rounded-xl text-xs shadow-md transition-transform hover:scale-105 flex items-center gap-1"
-                 title="在 Google Maps 一口氣串聯並畫出當日所有景點總路線">
-                <span>🛣️</span>
-                <span>展開當日全路線 ({{ currentMapDaySpots.length }}站)</span>
-              </a>
-              <button @click="showGoogleMapModal = false" class="text-white/80 hover:text-white text-2xl font-bold px-1">&times;</button>
-            </div>
-          </div>
-
-          <!-- 控制面板：天數切換 + 景點與分段路線按鈕 + 自訂搜尋 -->
-          <div class="p-3 bg-gray-50 border-b border-gray-200 space-y-2.5 shrink-0">
-            <!-- 第一排：選擇 Day 或 住宿飯店 + 搜尋框 -->
-            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div class="flex gap-1.5 overflow-x-auto hide-scrollbar pb-0.5">
-                <button v-for="(d, dIdx) in tripData.itinerary" :key="'gmap-day-'+dIdx"
-                        @click="selectMapDay(dIdx)"
-                        :class="['px-2.5 py-1 rounded-full text-xs font-black whitespace-nowrap transition-all shadow-sm',
-                                 googleMapDayIdx === dIdx ? 'bg-emerald-600 text-white' : 'bg-white text-gray-600 border border-gray-200 hover:bg-emerald-50']">
-                  Day {{ dIdx + 1 }}
-                </button>
-                <button v-if="tripData.accommodations && tripData.accommodations.length > 0"
-                        @click="selectMapDay('hotels')"
-                        :class="['px-2.5 py-1 rounded-full text-xs font-black whitespace-nowrap transition-all shadow-sm',
-                                 googleMapDayIdx === 'hotels' ? 'bg-indigo-600 text-white' : 'bg-white text-indigo-600 border border-indigo-200 hover:bg-indigo-50']">
-                  🏨 住宿飯店
-                </button>
-              </div>
-
-              <!-- 手動輸入地標或路線搜尋 -->
-              <div class="flex items-center gap-1 shrink-0">
-                <input type="text" v-model="customMapInput" @keyup.enter="applyCustomMapSearch" placeholder="輸入任意地名搜尋..." class="bg-white border border-gray-300 rounded-lg px-2.5 py-1 text-xs font-bold text-gray-700 outline-none focus:border-emerald-500 w-full sm:w-44">
-                <button @click="applyCustomMapSearch" class="bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1 rounded-lg text-xs font-bold shrink-0 shadow-sm">🔍 定位</button>
-              </div>
-            </div>
-
-            <!-- 第二排：當日景點膠囊 & 中間的「➔ 路線」按鈕 -->
-            <div v-if="currentMapDaySpots.length > 0" class="flex items-center gap-1.5 overflow-x-auto hide-scrollbar py-1">
-              <template v-for="(spot, sIdx) in currentMapDaySpots" :key="'spot-'+sIdx">
-                <!-- 單點按鈕 -->
-                <button @click="viewSingleSpotOnMap(spot, sIdx)"
-                        :class="['px-2.5 py-1.5 rounded-xl text-xs font-black whitespace-nowrap transition-all flex items-center gap-1 border shadow-sm shrink-0',
-                                 googleMapMode === 'spot' && activeSpotIdx === sIdx ? 'bg-emerald-600 text-white border-emerald-600 scale-105' : 'bg-white text-gray-700 border-gray-200 hover:border-emerald-400']">
-                  <span class="w-4 h-4 rounded-full text-[10px] flex items-center justify-center font-black"
-                        :class="googleMapMode === 'spot' && activeSpotIdx === sIdx ? 'bg-white text-emerald-700' : 'bg-emerald-100 text-emerald-700'">
-                    {{ sIdx + 1 }}
-                  </span>
-                  <span>{{ spot.label }}</span>
-                </button>
-
-                <!-- 兩點之間的「畫出路線」按鈕 -->
-                <button v-if="sIdx < currentMapDaySpots.length - 1"
-                        @click="viewSegmentRouteOnMap(currentMapDaySpots[sIdx], currentMapDaySpots[sIdx + 1], sIdx)"
-                        :class="['px-2 py-1 rounded-lg text-[11px] font-black whitespace-nowrap transition-all flex items-center gap-0.5 border shrink-0',
-                                 googleMapMode === 'route' && activeRouteIdx === sIdx ? 'bg-blue-600 text-white border-blue-600 shadow-md scale-105' : 'bg-blue-50 text-blue-600 border-blue-200 hover:bg-blue-100']"
-                        title="在下方地圖直接畫出這兩站的導航路線">
-                  <span>🚗</span>
-                  <span>路線</span>
-                  <span>➔</span>
-                </button>
-              </template>
-            </div>
-            <div v-else class="text-xs font-bold text-gray-400 py-1">
-              此日尚無填寫行程名稱，可在右上角輸入框直接搜尋任何地點。
-            </div>
-          </div>
-
-          <!-- 目前地圖狀態提示列 -->
-          <div class="bg-emerald-50/70 px-4 py-1.5 border-b border-emerald-100 flex items-center justify-between text-xs font-bold text-emerald-800 shrink-0">
-            <div class="truncate">
-              <span v-if="googleMapMode === 'route'">🛣️ 路線模式：<b>{{ routeFromLabel }}</b> ➔ <b>{{ routeToLabel }}</b></span>
-              <span v-else>📍 單點定位：<b>{{ currentSpotLabel }}</b></span>
-            </div>
-            <a :href="externalGoogleMapsUrl" target="_blank" class="text-blue-600 hover:underline shrink-0 ml-2 flex items-center gap-0.5">
-              <span>↗ 在 Google Maps 開啟</span>
-            </a>
-          </div>
-
-          <!-- Google Maps Iframe 主視窗 -->
-          <div class="flex-1 w-full bg-gray-100 relative">
-            <iframe v-if="googleMapEmbedUrl"
-                    :key="googleMapEmbedUrl"
-                    :src="googleMapEmbedUrl"
-                    class="w-full h-full border-0"
-                    allowfullscreen
-                    loading="lazy"
-                    referrerpolicy="no-referrer-when-downgrade"></iframe>
-          </div>
-        </div>
-      </div>
-
       <!-- 天氣預報 Modal -->
       <div v-if="showWeatherModal" class="fixed inset-0 bg-black/60 z-[600] flex justify-center items-center p-4 animate-fade-in backdrop-blur-sm" @click.self="showWeatherModal = false">
         <div class="bg-white rounded-2xl w-full max-w-sm overflow-hidden shadow-2xl flex flex-col max-h-[90vh]">
@@ -1706,12 +1712,7 @@
                             </div>
                         </div>
 
-                        <!-- 右下角：全螢幕內嵌地圖預覽按鈕 + 導航紙飛機按鈕 -->
-                        <button @click.stop="openGoogleMapForItem(dayIndex, itemIndex, item)"
-                                class="absolute bottom-0 right-9 md:right-12 w-8 h-8 md:w-10 md:h-10 rounded-full shadow-md flex items-center justify-center text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 transition-all z-10 hover:scale-105"
-                                title="在視窗內鑲嵌預覽 Google 地圖">
-                          <span class="text-xs md:text-sm">🗺️</span>
-                        </button>
+                        <!-- 右下角：導航紙飛機按鈕 -->
                         <a v-if="item.map" :href="item.map" target="_blank" class="absolute bottom-0 right-0 w-8 h-8 md:w-10 md:h-10 rounded-full shadow-md flex items-center justify-center text-white bg-blue-500 hover:bg-blue-600 transition-all z-10 hover:scale-105" title="開啟地圖導航">
                           <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" class="w-3.5 h-3.5 md:w-4 md:h-4 -ml-0.5 mt-0.5"><polygon points="3 11 22 2 13 21 11 13 3 11"></polygon></svg>
                         </a>
@@ -3546,6 +3547,22 @@
         const showMarqueeModal = ref(false);
         const showEmergencyModal = ref(false);
         const showGoogleMapModal = ref(false);
+        const showPdfExportModal = ref(false);
+        const pdfOptions = ref({
+          imageMode: 'light', // 'light' | 'full' | 'none'
+          sections: {
+            overview: true,
+            flights: true,
+            emergency: true,
+            accommodations: true,
+            transports: true,
+            itinerary: true,
+            luggage: false,
+            shopping: false,
+            expenses: false,
+            phrases: false
+          }
+        });
         const activePhraseCard = ref(null);
         const showConversationModal = ref(false);
         const convMessages = ref([]);
@@ -3645,6 +3662,7 @@
                  showMarqueeModal.value ||
                  showEmergencyModal.value ||
                  showGoogleMapModal.value ||
+                 showPdfExportModal.value ||
                  showConversationModal.value ||
                  Boolean(activePhraseCard.value);
         });
@@ -5904,6 +5922,570 @@
            else selectedImportIds.value.push(id);
         };
 
+        // --- v77: 飛航離線手冊 (PDF) 獨立產生器 ---
+        const openPdfExportModal = () => {
+          showPdfExportModal.value = true;
+        };
+
+        const setPdfSectionsPreset = (mode) => {
+          if (mode === 'all') {
+            Object.keys(pdfOptions.value.sections).forEach(k => { pdfOptions.value.sections[k] = true; });
+          } else {
+            pdfOptions.value.sections = {
+              overview: true,
+              flights: true,
+              emergency: true,
+              accommodations: true,
+              transports: true,
+              itinerary: true,
+              luggage: false,
+              shopping: false,
+              expenses: false,
+              phrases: false
+            };
+          }
+        };
+
+        const escapeHtmlText = (str) => {
+          if (str === null || str === undefined) return '';
+          return String(str)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+        };
+
+        const nl2brEscaped = (str) => escapeHtmlText(str).replace(/\n/g, '<br>');
+
+        const generateOfflinePdf = () => {
+          const sec = pdfOptions.value.sections;
+          const imgMode = pdfOptions.value.imageMode;
+          const includeVouchers = imgMode === 'light' || imgMode === 'full';
+          const includePhotos = imgMode === 'full';
+          const t = tripData.value;
+          const themeColor = t.themeColor || '#0284c7';
+
+          const anySelected = Object.values(sec).some(Boolean);
+          if (!anySelected) {
+            return customAlert('請至少勾選一個要匯出的模組喔！');
+          }
+
+          let bodyHtml = '';
+
+          // 1. 封面與旅程總覽
+          if (sec.overview) {
+            const members = Array.isArray(t.memberList) ? t.memberList : [];
+            const membersHtml = members.length > 0
+              ? `<div class="chips">${members.map(m => `<span class="chip">${escapeHtmlText(m.avatar || '🧑')} ${escapeHtmlText(m.name || '未命名')} (${m.role === 'child' ? '小孩' : '大人'})</span>`).join('')}</div>`
+              : '';
+            bodyHtml += `
+              <section class="cover-card">
+                <div class="cover-badge">✈️ 飛航離線旅遊手冊</div>
+                <h1>${escapeHtmlText(t.tripName || '我的旅遊計畫')}</h1>
+                <div class="cover-meta">
+                  <span>📍 ${escapeHtmlText(t.destination || '未填寫目的地')}</span>
+                  <span>📅 ${escapeHtmlText(formatDateRange(t.startDate, t.endDate))}（共 ${t.itinerary?.length || 0} 天）</span>
+                  ${companionSummaryText.value ? `<span>👥 ${escapeHtmlText(companionSummaryText.value)}</span>` : ''}
+                </div>
+                ${membersHtml}
+                <div class="cover-foot">產生時間：${escapeHtmlText(new Date().toLocaleString('zh-TW'))}</div>
+              </section>
+            `;
+          }
+
+          // 2. 航班資訊
+          if (sec.flights && Array.isArray(t.flights) && t.flights.length > 0) {
+            let cards = t.flights.map(f => {
+              const paxRows = (f.passengers || []).map(p => `
+                <tr>
+                  <td>${escapeHtmlText(p.avatar || '🧑')} ${escapeHtmlText(p.name || '---')}</td>
+                  <td>${escapeHtmlText(p.seat || '-')}</td>
+                  <td>${escapeHtmlText(p.baggage || '-')}</td>
+                </tr>
+              `).join('');
+              const imgHtml = includeVouchers && Array.isArray(f.images) && f.images.length > 0
+                ? `<div class="img-grid">${f.images.map(src => `<img src="${escapeHtmlText(src)}" class="voucher-img" />`).join('')}</div>`
+                : '';
+              return `
+                <div class="card avoid-break">
+                  <div class="card-head">
+                    <span class="tag">${escapeHtmlText(f.bound || '去程')}</span>
+                    <strong>${escapeHtmlText(f.depDate || '--/--')}</strong>
+                    <span>${escapeHtmlText(f.airline || '')}</span>
+                    ${f.bookingRef ? `<span class="mono-pill">代號: ${escapeHtmlText(f.bookingRef)}</span>` : ''}
+                    ${f.orderNo ? `<span class="mono-pill">單號: ${escapeHtmlText(f.orderNo)}</span>` : ''}
+                  </div>
+                  <div class="flight-route">
+                    <div class="flight-end">
+                      <div class="airport-code">${escapeHtmlText(f.depCode || '---')}</div>
+                      <div class="sub">${escapeHtmlText(f.depLoc || '')}</div>
+                      <div class="big-time">${escapeHtmlText(f.depTime || '--:--')}</div>
+                    </div>
+                    <div class="flight-mid">
+                      <div class="sub">${escapeHtmlText(f.duration || '')}</div>
+                      <div class="arrow">────── ✈️ ──────</div>
+                      <div class="sub">${escapeHtmlText(f.aircraft || '')}</div>
+                    </div>
+                    <div class="flight-end">
+                      <div class="airport-code">${escapeHtmlText(f.arrCode || '---')}</div>
+                      <div class="sub">${escapeHtmlText(f.arrLoc || '')}</div>
+                      <div class="big-time">${escapeHtmlText(f.arrTime || '--:--')}</div>
+                    </div>
+                  </div>
+                  ${paxRows ? `
+                    <table class="mini-table">
+                      <thead><tr><th>旅客姓名</th><th>座位</th><th>行李額度</th></tr></thead>
+                      <tbody>${paxRows}</tbody>
+                    </table>
+                  ` : ''}
+                  ${imgHtml}
+                </div>
+              `;
+            }).join('');
+            bodyHtml += `<section class="section"><h2 class="sec-title">✈️ 航班資訊總覽</h2>${cards}</section>`;
+          }
+
+          // 3. 入境卡小抄 & 緊急資訊
+          if (sec.emergency && t.emergencyInfo) {
+            const em = t.emergencyInfo;
+            const qrHtml = includeVouchers && Array.isArray(em.qrImages) && em.qrImages.length > 0
+              ? `<div class="sub-label">📱 入境審查 / 海關申報 QR Code</div><div class="qr-grid">${em.qrImages.map(src => `<img src="${escapeHtmlText(src)}" class="qr-img" />`).join('')}</div>`
+              : '';
+            bodyHtml += `
+              <section class="section">
+                <h2 class="sec-title">🛂 入境卡小抄 ＆ 🆘 緊急聯絡資訊</h2>
+                <div class="card avoid-break">
+                  <div class="info-grid">
+                    <div><span class="lbl">抵達航班 Flight No.</span><div class="val">${escapeHtmlText(em.flightNo || '未填寫')}</div></div>
+                    <div><span class="lbl">第一晚飯店電話 Hotel Phone</span><div class="val">${escapeHtmlText(em.hotelPhone || '未填寫')}</div></div>
+                    <div class="span-2"><span class="lbl">第一晚飯店名稱 Hotel Name</span><div class="val">${escapeHtmlText(em.hotelName || '未填寫')}</div></div>
+                    <div class="span-2"><span class="lbl">第一晚飯店地址 Hotel Address</span><div class="val">${nl2brEscaped(em.hotelAddress || '未填寫')}</div></div>
+                  </div>
+                  ${qrHtml}
+                </div>
+                <div class="card avoid-break">
+                  <div class="info-grid">
+                    <div><span class="lbl">🚓 當地報警電話</span><div class="val danger">${escapeHtmlText(em.policeTel || '未設定')}</div></div>
+                    <div><span class="lbl">🚑 救護車 / 火警</span><div class="val danger">${escapeHtmlText(em.ambulanceTel || '未設定')}</div></div>
+                    <div class="span-2"><span class="lbl">🇹🇼 駐外代表處 / 急難救助</span><div class="val">${escapeHtmlText(em.embassyInfo || '旅外國人急難救助全球專線：+886-800-085-095')}</div></div>
+                    ${em.insuranceInfo ? `<div class="span-2"><span class="lbl">🛡️ 旅平險與救援專線</span><div class="val">${escapeHtmlText(em.insuranceInfo)}</div></div>` : ''}
+                    ${em.memo ? `<div class="span-2"><span class="lbl">📝 緊急備忘</span><div class="val">${nl2brEscaped(em.memo)}</div></div>` : ''}
+                  </div>
+                </div>
+              </section>
+            `;
+          }
+
+          // 4. 住宿資訊
+          if (sec.accommodations && Array.isArray(t.accommodations) && t.accommodations.length > 0) {
+            const hotelCards = t.accommodations.map(h => {
+              const am = h.amenities || {};
+              const amList = [];
+              if (am.breakfast) amList.push(am.breakfastInfo ? `☕ 早餐：${am.breakfastInfo}` : '☕ 包含早餐');
+              if (am.hasParking) amList.push(am.parkingInfo ? `🅿️ 停車：${am.parkingInfo}` : '🅿️ 免費停車');
+              if (am.wifi) amList.push('📶 免費 WiFi');
+              if (am.luggage) amList.push('🧳 可寄放行李');
+              const voucherHtml = includeVouchers && Array.isArray(h.bookingImages) && h.bookingImages.length > 0
+                ? `<div class="sub-label">🧾 訂房憑證</div><div class="img-grid">${h.bookingImages.map(src => `<img src="${escapeHtmlText(src)}" class="voucher-img" />`).join('')}</div>`
+                : '';
+              const coverHtml = includePhotos && Array.isArray(h.images) && h.images.length > 0
+                ? `<img src="${escapeHtmlText(h.images[0])}" class="hotel-thumb" />`
+                : '';
+              return `
+                <div class="card avoid-break">
+                  <div class="hotel-top">
+                    <div style="flex:1; min-width:0;">
+                      <div class="hotel-name">${escapeHtmlText(h.name || '未填寫飯店名稱')} ${'⭐'.repeat(Number(h.stars) || 0)}</div>
+                      ${h.nameEn ? `<div class="hotel-en">${escapeHtmlText(h.nameEn)}</div>` : ''}
+                      <div class="chips" style="margin-top:6px;">
+                        <span class="chip">📅 ${escapeHtmlText(h.dateRange || '未設定日期')} (${escapeHtmlText(calculateNights(h.dateRange))})</span>
+                        ${h.roomType ? `<span class="chip">🛏️ ${escapeHtmlText(h.roomType)}</span>` : ''}
+                        <span class="chip">🕒 Check-in ${escapeHtmlText(h.checkInTime || '--:--')} / Out ${escapeHtmlText(h.checkOutTime || '--:--')}</span>
+                      </div>
+                    </div>
+                    ${coverHtml}
+                  </div>
+                  <div class="info-grid" style="margin-top:10px;">
+                    <div class="span-2"><span class="lbl">📍 地址</span><div class="val">${nl2brEscaped(h.address || '未填寫')}</div></div>
+                    <div><span class="lbl">📞 電話</span><div class="val">${escapeHtmlText(h.phone || '未填寫')}</div></div>
+                    <div><span class="lbl">✨ 設施</span><div class="val">${escapeHtmlText(amList.join('、') || '無')}</div></div>
+                    ${h.memo ? `<div class="span-2"><span class="lbl">📝 住宿備忘</span><div class="val">${nl2brEscaped(h.memo)}</div></div>` : ''}
+                  </div>
+                  ${voucherHtml}
+                </div>
+              `;
+            }).join('');
+            bodyHtml += `<section class="section"><h2 class="sec-title">🏨 飯店與住宿明細</h2>${hotelCards}</section>`;
+          }
+
+          // 5. 交通票券與租車
+          if (sec.transports && Array.isArray(t.transports) && t.transports.length > 0) {
+            const transCards = t.transports.map(tr => {
+              const imgHtml = includeVouchers && Array.isArray(tr.images) && tr.images.length > 0
+                ? `<div class="img-grid">${tr.images.map(src => `<img src="${escapeHtmlText(src)}" class="voucher-img" />`).join('')}</div>`
+                : '';
+              if (tr.type === '🚗 租車') {
+                return `
+                  <div class="card avoid-break">
+                    <div class="card-head">
+                      <span class="tag">🚗 租車</span>
+                      <strong>${escapeHtmlText(tr.name || '自駕租車明細')}</strong>
+                      ${tr.rentalCompany ? `<span class="mono-pill">${escapeHtmlText(tr.rentalCompany)}</span>` : ''}
+                      ${tr.bookingRef ? `<span class="mono-pill">確認碼: ${escapeHtmlText(tr.bookingRef)}</span>` : ''}
+                    </div>
+                    <div class="info-grid">
+                      <div><span class="lbl">取車 Pick-up</span><div class="val">${escapeHtmlText(tr.depDate || '')} ${escapeHtmlText(tr.depTime || '')} · ${escapeHtmlText(tr.depLoc || '')}</div></div>
+                      <div><span class="lbl">還車 Drop-off</span><div class="val">${escapeHtmlText(tr.arrDate || '')} ${escapeHtmlText(tr.arrTime || '')} · ${escapeHtmlText(tr.arrLoc || '')}</div></div>
+                      <div><span class="lbl">車型 / 規格</span><div class="val">${escapeHtmlText(tr.carModel || '-')}（${escapeHtmlText(tr.seats || '?')}人座 / ${escapeHtmlText(tr.transmission || '自排')}）</div></div>
+                      <div><span class="lbl">駕駛 / 單號</span><div class="val">${escapeHtmlText(tr.driverName || '-')} / ${escapeHtmlText(tr.orderNo || '-')}</div></div>
+                      <div class="span-2"><span class="lbl">📍 營業所與聯絡</span><div class="val">${escapeHtmlText(tr.branchName || '')} ${escapeHtmlText(tr.depAddress || '')} ${tr.depPhone ? `| 📞 ${escapeHtmlText(tr.depPhone)}` : ''} ${tr.depHours ? `| ⏰ ${escapeHtmlText(tr.depHours)}` : ''}</div></div>
+                      ${tr.depDirections ? `<div class="span-2"><span class="lbl">🚶 步行指引</span><div class="val">${nl2brEscaped(tr.depDirections)}</div></div>` : ''}
+                    </div>
+                    ${imgHtml}
+                  </div>
+                `;
+              } else {
+                return `
+                  <div class="card avoid-break">
+                    <div class="card-head">
+                      <span class="tag">${escapeHtmlText(tr.type || '🎫 交通票券')}</span>
+                      <strong>${escapeHtmlText(tr.name || '未命名交通憑證')}</strong>
+                      ${tr.dateRange || tr.depDate ? `<span>📅 ${escapeHtmlText(tr.dateRange || tr.depDate)}</span>` : ''}
+                      ${tr.bookingRef ? `<span class="mono-pill">代號: ${escapeHtmlText(tr.bookingRef)}</span>` : ''}
+                      ${tr.orderNo ? `<span class="mono-pill">座位: ${escapeHtmlText(tr.orderNo)}</span>` : ''}
+                    </div>
+                    <div class="info-grid">
+                      <div><span class="lbl">出發</span><div class="val">${escapeHtmlText(tr.depTime || '--:--')} · ${escapeHtmlText(tr.depLoc || '-')}</div></div>
+                      <div><span class="lbl">抵達</span><div class="val">${escapeHtmlText(tr.arrTime || '--:--')} · ${escapeHtmlText(tr.arrLoc || '-')}</div></div>
+                      ${tr.memo ? `<div class="span-2"><span class="lbl">📝 備註與兌換說明</span><div class="val">${nl2brEscaped(tr.memo)}</div></div>` : ''}
+                    </div>
+                    ${imgHtml}
+                  </div>
+                `;
+              }
+            }).join('');
+            bodyHtml += `<section class="section"><h2 class="sec-title">🚅 交通票券與租車明細</h2>${transCards}</section>`;
+          }
+
+          // 6. 每日詳細行程
+          if (sec.itinerary && Array.isArray(t.itinerary) && t.itinerary.length > 0) {
+            const daysHtml = t.itinerary.map((day, dIdx) => {
+              const summaryItems = (day.items || []).filter(i => i.inSummary);
+              const summaryHtml = summaryItems.length > 0
+                ? `<div class="summary-bar">💡 本日重點：${summaryItems.map(s => escapeHtmlText(s.activity || '未命名')).join(' ➔ ')}</div>`
+                : '';
+
+              const dayHotels = getHotelsForDay(dIdx + 1);
+              const dayTrans = getTransportsForDay(dIdx + 1);
+              const badgesHtml = (dayHotels.length > 0 || dayTrans.length > 0)
+                ? `<div class="chips" style="margin-bottom:8px;">
+                    ${dayHotels.map(h => `<span class="chip chip-indigo">🏨 當晚住宿：${escapeHtmlText(h.name || '未填寫')}</span>`).join('')}
+                    ${dayTrans.map(tr => `<span class="chip chip-teal">🎫 票券：${escapeHtmlText(tr.name || '未命名')}</span>`).join('')}
+                   </div>`
+                : '';
+
+              const itemsHtml = (day.items || []).length === 0
+                ? `<div class="empty-tip">當日尚未安排行程</div>`
+                : day.items.map((item, iIdx) => {
+                    const timeStr = `${item.startTime || '--:--'}${item.endTime && item.endTime !== item.startTime ? ' ~ ' + item.endTime : ''}`;
+                    const pills = [];
+                    if (item.bookedInfo) pills.push(`<span class="pill pill-green">✅ 已預定：${escapeHtmlText(item.bookedInfo)}</span>`);
+                    if (item.operatingHours) pills.push(`<span class="pill pill-orange">⏰ ${escapeHtmlText(item.operatingHours)}</span>`);
+                    if (Array.isArray(item.tickets) && item.tickets.length > 0) {
+                      item.tickets.forEach(tk => {
+                        pills.push(`<span class="pill pill-pink">🎟️ ${escapeHtmlText(tk.type)} $${escapeHtmlText(tk.price)}</span>`);
+                      });
+                    }
+                    const photoHtml = includePhotos && Array.isArray(item.images) && item.images.length > 0
+                      ? `<img src="${escapeHtmlText(item.images[0])}" class="spot-thumb" />`
+                      : '';
+                    let transitHtml = '';
+                    if (iIdx < day.items.length - 1 && day.transit && day.transit[iIdx]) {
+                      const tr = day.transit[iIdx];
+                      const mLabel = tr.method === '自訂' ? (tr.customMethod || '移動') : tr.method;
+                      const stepsHtml = Array.isArray(tr.steps) && tr.steps.length > 0
+                        ? `<div class="transit-steps">${tr.steps.map(st => `<span>${escapeHtmlText(st.icon || '🚶')} ${escapeHtmlText(st.text || '')}</span>`).join(' ➔ ')}</div>`
+                        : '';
+                      transitHtml = `
+                        <div class="transit-line">
+                          <span class="transit-pill">⬇ ${escapeHtmlText(getTransitIcon(tr.method))} ${escapeHtmlText(mLabel)} · ${escapeHtmlText(formatDuration(tr.duration))}</span>
+                          ${stepsHtml}
+                        </div>
+                      `;
+                    }
+                    return `
+                      <div class="spot-card avoid-break">
+                        <div class="spot-num">${iIdx + 1}</div>
+                        <div class="spot-body">
+                          <div class="spot-time">${escapeHtmlText(item.category && item.category !== '🔵' ? item.category : '📍')} ${escapeHtmlText(timeStr)}</div>
+                          <div class="spot-title ${item.isImportant ? 'important' : ''}">${escapeHtmlText(item.activity || '未命名行程')}</div>
+                          ${pills.length > 0 ? `<div class="pills">${pills.join('')}</div>` : ''}
+                          ${item.memo ? `<div class="spot-memo">📝 ${nl2brEscaped(item.memo)}</div>` : ''}
+                        </div>
+                        ${photoHtml}
+                      </div>
+                      ${transitHtml}
+                    `;
+                  }).join('');
+
+              const backupsHtml = Array.isArray(day.backups) && day.backups.length > 0
+                ? `<div class="backup-box avoid-break">
+                    <div class="backup-title">☔ 當日雨天備案 ＆ 候補口袋名單</div>
+                    ${day.backups.map(bk => `<div class="backup-item"><strong>[${escapeHtmlText(bk.tag || '備案')}] ${escapeHtmlText(bk.title || '未命名')}</strong>${bk.memo ? ` — ${escapeHtmlText(bk.memo)}` : ''}</div>`).join('')}
+                   </div>`
+                : '';
+
+              return `
+                <div class="day-block">
+                  <div class="day-header" style="border-left-color: ${escapeHtmlText(day.themeColor || themeColor)};">
+                    <span class="day-num" style="color: ${escapeHtmlText(day.themeColor || themeColor)};">Day ${dIdx + 1}</span>
+                    <span class="day-date">${escapeHtmlText(day.dateStr || '')}</span>
+                  </div>
+                  ${summaryHtml}
+                  ${badgesHtml}
+                  ${itemsHtml}
+                  ${backupsHtml}
+                </div>
+              `;
+            }).join('');
+            bodyHtml += `<section class="section"><h2 class="sec-title">📅 每日詳細行程表</h2>${daysHtml}</section>`;
+          }
+
+          // 7. 行李清單
+          if (sec.luggage && Array.isArray(t.luggage) && t.luggage.length > 0) {
+            const lugHtml = t.luggage.map(cat => `
+              <div class="card avoid-break">
+                <div class="card-head"><strong>🎒 ${escapeHtmlText(cat.name || '未命名分類')}</strong></div>
+                <div class="check-grid">
+                  ${(cat.items || []).map(i => `<div class="check-item">${i.isChecked ? '☑' : '☐'} ${escapeHtmlText(i.name || '')}</div>`).join('')}
+                </div>
+              </div>
+            `).join('');
+            bodyHtml += `<section class="section"><h2 class="sec-title">🎒 行李打包清單</h2>${lugHtml}</section>`;
+          }
+
+          // 8. 購物清單
+          if (sec.shopping && Array.isArray(t.shoppingList) && t.shoppingList.length > 0) {
+            const shopRows = t.shoppingList.map(item => `
+              <div class="card avoid-break" style="display:flex; gap:12px; align-items:flex-start;">
+                ${includePhotos && Array.isArray(item.images) && item.images.length > 0 ? `<img src="${escapeHtmlText(item.images[0])}" class="spot-thumb" />` : ''}
+                <div style="flex:1; min-width:0;">
+                  <div style="font-weight:800; font-size:13px;">${item.isChecked ? '☑' : '☐'} ${escapeHtmlText(item.name || '未命名商品')} ${item.forWho ? `<span class="mono-pill">${escapeHtmlText(item.forWho)}</span>` : ''}</div>
+                  <div class="sub" style="margin-top:4px;">
+                    ${item.store ? `📍 ${escapeHtmlText(item.store)} · ` : ''}數量 × ${Number(item.qty) || 1} · 預估 ${escapeHtmlText(formatCurrency(calculateShoppingItemTWD(item), 'TWD'))}
+                    ${item.currency !== 'TWD' && item.price ? ` (${escapeHtmlText(formatCurrency((Number(item.price) || 0) * (Number(item.qty) || 1), item.currency))})` : ''}
+                  </div>
+                  ${item.memo ? `<div class="spot-memo">📝 ${escapeHtmlText(item.memo)}</div>` : ''}
+                </div>
+              </div>
+            `).join('');
+            bodyHtml += `<section class="section"><h2 class="sec-title">🛍️ 必買伴手禮 ＆ 代購清單</h2>${shopRows}</section>`;
+          }
+
+          // 9. 花費預算明細
+          if (sec.expenses && Array.isArray(t.expenses) && t.expenses.length > 0) {
+            const expRows = t.expenses.map(exp => {
+              const detailsTxt = (exp.details || []).map(d => `${getTypeLabel(d.type)} ${formatCurrency(d.price || 0, exp.currency)}×${getMultiplier(d.type)}`).join('；');
+              return `
+                <tr>
+                  <td>${escapeHtmlText(exp.category || '其他')}</td>
+                  <td>${escapeHtmlText(exp.name || '未命名')}${exp.isIncluded === false ? ' <span class="mono-pill">不計入總計</span>' : ''}${exp.memo ? `<div class="sub">${escapeHtmlText(exp.memo)}</div>` : ''}</td>
+                  <td>${escapeHtmlText(detailsTxt)}</td>
+                  <td style="text-align:right; font-weight:800;">${escapeHtmlText(formatCurrency(calculateExpenseItemTotalTWD(exp), 'TWD'))}${exp.currency !== 'TWD' ? `<div class="sub">${escapeHtmlText(formatCurrency(calculateExpenseItemTotalForeign(exp), exp.currency))}</div>` : ''}</td>
+                </tr>
+              `;
+            }).join('');
+            bodyHtml += `
+              <section class="section">
+                <h2 class="sec-title">💸 花費預算明細（計入總計：${escapeHtmlText(formatCurrency(totalExpense.value, 'TWD'))}）</h2>
+                <div class="card">
+                  <table class="mini-table">
+                    <thead><tr><th>分類</th><th>項目</th><th>明細</th><th style="text-align:right;">小計 (TWD)</th></tr></thead>
+                    <tbody>${expRows}</tbody>
+                  </table>
+                </div>
+              </section>
+            `;
+          }
+
+          // 10. 常用會話小抄
+          if (sec.phrases) {
+            const langPack = builtInPhrases[phraseLang.value] || builtInPhrases['en-US'];
+            let phraseBlocks = '';
+            phraseCategories.forEach(cat => {
+              const list = cat.key === 'custom' ? (t.customPhrases || []) : (langPack[cat.key] || []);
+              if (list.length > 0) {
+                phraseBlocks += `
+                  <div class="card avoid-break">
+                    <div class="card-head"><strong>${escapeHtmlText(cat.icon)} ${escapeHtmlText(cat.label)}</strong></div>
+                    <table class="mini-table">
+                      <tbody>
+                        ${list.map(p => `<tr><td style="width:38%; font-weight:700;">${escapeHtmlText(p.zh)}</td><td><strong>${escapeHtmlText(p.target)}</strong>${p.romaji ? `<div class="sub">${escapeHtmlText(p.romaji)}</div>` : ''}</td></tr>`).join('')}
+                      </tbody>
+                    </table>
+                  </div>
+                `;
+              }
+            });
+            if (phraseBlocks) {
+              bodyHtml += `<section class="section"><h2 class="sec-title">🗣️ 旅遊常用會話小抄（${escapeHtmlText(currentLangObj.value.flag)} ${escapeHtmlText(currentLangObj.value.name)}）</h2>${phraseBlocks}</section>`;
+            }
+          }
+
+          const docHtml = `<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>${escapeHtmlText(t.tripName || '旅遊離線手冊')} - 離線手冊</title>
+  <style>
+    @page { size: A4; margin: 12mm; }
+    * { box-sizing: border-box; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang TC", "Microsoft JhengHei", sans-serif; color: #1f2937; background: #f3f4f6; margin: 0; padding: 0; line-height: 1.5; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .toolbar { position: sticky; top: 0; z-index: 99; background: #0f172a; color: #fff; padding: 10px 16px; display: flex; justify-content: space-between; align-items: center; gap: 10px; box-shadow: 0 2px 8px rgba(0,0,0,0.2); }
+    .toolbar-title { font-size: 13px; font-weight: 800; }
+    .toolbar-btns { display: flex; gap: 8px; }
+    .btn-print { background: #0284c7; color: #fff; border: 0; padding: 8px 16px; border-radius: 10px; font-weight: 800; font-size: 13px; cursor: pointer; }
+    .btn-close { background: #334155; color: #fff; border: 0; padding: 8px 14px; border-radius: 10px; font-weight: 700; font-size: 13px; cursor: pointer; }
+    .page-wrap { max-width: 820px; margin: 16px auto 40px; padding: 0 14px; }
+    .cover-card { background: linear-gradient(135deg, ${escapeHtmlText(themeColor)}, #1e293b); color: #fff; border-radius: 18px; padding: 24px 26px; margin-bottom: 20px; }
+    .cover-badge { display: inline-block; background: rgba(255,255,255,0.2); padding: 3px 10px; border-radius: 999px; font-size: 11px; font-weight: 800; margin-bottom: 8px; }
+    .cover-card h1 { margin: 0 0 8px; font-size: 26px; font-weight: 900; }
+    .cover-meta { display: flex; flex-wrap: wrap; gap: 14px; font-size: 13px; font-weight: 700; opacity: 0.95; }
+    .cover-foot { margin-top: 12px; font-size: 10px; opacity: 0.75; }
+    .section { margin-bottom: 22px; }
+    .sec-title { font-size: 17px; font-weight: 900; color: #0f172a; border-bottom: 2.5px solid ${escapeHtmlText(themeColor)}; padding-bottom: 5px; margin: 0 0 12px; }
+    .card { background: #fff; border: 1px solid #e5e7eb; border-radius: 14px; padding: 14px 16px; margin-bottom: 10px; }
+    .avoid-break { break-inside: avoid; page-break-inside: avoid; }
+    .card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; font-size: 13px; }
+    .tag { background: ${escapeHtmlText(themeColor)}; color: #fff; padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 800; }
+    .mono-pill { background: #f1f5f9; border: 1px solid #cbd5e1; color: #334155; padding: 1px 7px; border-radius: 6px; font-size: 11px; font-weight: 800; font-family: monospace; }
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .chip { background: rgba(255,255,255,0.92); color: #1e293b; border: 1px solid #e2e8f0; border-radius: 999px; padding: 2px 9px; font-size: 11px; font-weight: 700; }
+    .chip-indigo { background: #eef2ff; color: #3730a3; border-color: #c7d2fe; }
+    .chip-teal { background: #f0fdfa; color: #115e59; border-color: #99f6e4; }
+    .flight-route { display: flex; align-items: center; justify-content: space-between; text-align: center; padding: 8px 6px; background: #f8fafc; border-radius: 12px; margin-bottom: 10px; }
+    .flight-end { flex: 1; }
+    .flight-mid { flex: 1; color: #64748b; }
+    .airport-code { font-size: 26px; font-weight: 900; color: #2563eb; letter-spacing: 1px; }
+    .big-time { font-size: 18px; font-weight: 900; color: #0f172a; margin-top: 2px; }
+    .arrow { font-size: 12px; color: #94a3b8; margin: 2px 0; }
+    .sub { font-size: 11px; color: #64748b; font-weight: 600; }
+    .mini-table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 6px; }
+    .mini-table th, .mini-table td { border: 1px solid #e5e7eb; padding: 6px 8px; text-align: left; vertical-align: top; }
+    .mini-table th { background: #f8fafc; font-weight: 800; color: #475569; }
+    .info-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 14px; }
+    .span-2 { grid-column: span 2; }
+    .lbl { display: block; font-size: 10px; font-weight: 800; color: #64748b; text-transform: uppercase; margin-bottom: 2px; }
+    .val { font-size: 12.5px; font-weight: 700; color: #111827; word-break: break-word; }
+    .val.danger { color: #dc2626; font-size: 16px; font-weight: 900; }
+    .sub-label { font-size: 11px; font-weight: 800; color: #334155; margin: 12px 0 6px; }
+    .qr-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+    .qr-img { width: 100%; max-height: 260px; object-fit: contain; border: 1px solid #e2e8f0; border-radius: 10px; background: #fff; padding: 4px; }
+    .img-grid { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+    .voucher-img { max-width: 48%; max-height: 220px; object-fit: contain; border: 1px solid #e2e8f0; border-radius: 8px; }
+    .hotel-top { display: flex; gap: 12px; align-items: flex-start; }
+    .hotel-name { font-size: 16px; font-weight: 900; color: #0f172a; }
+    .hotel-en { font-size: 12px; font-weight: 700; color: #475569; margin-top: 2px; }
+    .hotel-thumb { width: 96px; height: 74px; object-fit: cover; border-radius: 10px; border: 1px solid #e2e8f0; flex-shrink: 0; }
+    .day-block { margin-bottom: 18px; }
+    .day-header { background: #fff; border: 1px solid #e5e7eb; border-left: 5px solid ${escapeHtmlText(themeColor)}; border-radius: 10px; padding: 8px 12px; margin-bottom: 8px; display: flex; align-items: baseline; gap: 10px; }
+    .day-num { font-size: 16px; font-weight: 900; }
+    .day-date { font-size: 13px; font-weight: 700; color: #475569; }
+    .summary-bar { background: #eff6ff; border: 1px solid #bfdbfe; color: #1e40af; border-radius: 10px; padding: 6px 10px; font-size: 11.5px; font-weight: 700; margin-bottom: 8px; }
+    .spot-card { background: #fff; border: 1px solid #e5e7eb; border-radius: 12px; padding: 10px 12px; display: flex; gap: 10px; align-items: flex-start; }
+    .spot-num { width: 24px; height: 24px; border-radius: 999px; background: ${escapeHtmlText(themeColor)}; color: #fff; font-size: 12px; font-weight: 900; display: flex; align-items: center; justify-content: center; flex-shrink: 0; margin-top: 2px; }
+    .spot-body { flex: 1; min-width: 0; }
+    .spot-time { font-size: 12px; font-weight: 800; color: ${escapeHtmlText(themeColor)}; }
+    .spot-title { font-size: 14.5px; font-weight: 900; color: #111827; margin-top: 1px; }
+    .spot-title.important { color: #dc2626; }
+    .pills { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 5px; }
+    .pill { font-size: 10.5px; font-weight: 700; padding: 2px 7px; border-radius: 6px; border: 1px solid; }
+    .pill-green { background: #ecfdf5; color: #047857; border-color: #a7f3d0; }
+    .pill-orange { background: #fff7ed; color: #c2410c; border-color: #fed7aa; }
+    .pill-pink { background: #fdf2f8; color: #be185d; border-color: #fbcfe8; }
+    .spot-memo { margin-top: 6px; background: #f8fafc; border-left: 3px solid #cbd5e1; padding: 5px 8px; font-size: 11.5px; color: #334155; font-weight: 600; border-radius: 0 6px 6px 0; }
+    .spot-thumb { width: 76px; height: 76px; object-fit: cover; border-radius: 10px; border: 1px solid #e2e8f0; flex-shrink: 0; }
+    .transit-line { padding: 5px 0 5px 22px; font-size: 11px; color: #475569; font-weight: 700; }
+    .transit-pill { display: inline-block; background: #f1f5f9; border: 1px solid #cbd5e1; border-radius: 999px; padding: 1px 9px; }
+    .transit-steps { margin-top: 4px; padding-left: 8px; font-size: 11px; color: #334155; }
+    .backup-box { margin-top: 8px; background: #fffbeb; border: 1px dashed #f59e0b; border-radius: 10px; padding: 8px 12px; }
+    .backup-title { font-size: 11.5px; font-weight: 900; color: #92400e; margin-bottom: 4px; }
+    .backup-item { font-size: 11.5px; color: #78350f; margin-top: 2px; }
+    .check-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px 10px; font-size: 12px; font-weight: 700; }
+    .empty-tip { font-size: 12px; color: #94a3b8; padding: 8px 4px; }
+    @media print {
+      body { background: #fff; }
+      .toolbar { display: none !important; }
+      .page-wrap { max-width: 100%; margin: 0; padding: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <div class="toolbar-title">📄 飛航離線手冊預覽（請點右側按鈕存成 PDF）</div>
+    <div class="toolbar-btns">
+      <button id="pdf-print-btn" class="btn-print">🖨️ 另存為 PDF / 列印</button>
+      <button id="pdf-close-btn" class="btn-close">✕ 關閉</button>
+    </div>
+  </div>
+  <div class="page-wrap">
+    ${bodyHtml}
+  </div>
+</body>
+</html>`;
+
+          const printWin = window.open('', '_blank');
+          if (printWin) {
+            printWin.document.open();
+            printWin.document.write(docHtml);
+            printWin.document.close();
+            showPdfExportModal.value = false;
+
+            const bindControlsAndPrint = () => {
+              try {
+                const pBtn = printWin.document.getElementById('pdf-print-btn');
+                const cBtn = printWin.document.getElementById('pdf-close-btn');
+                if (pBtn) pBtn.onclick = () => printWin.print();
+                if (cBtn) cBtn.onclick = () => printWin.close();
+              } catch (e) {}
+            };
+
+            bindControlsAndPrint();
+            setTimeout(() => {
+              bindControlsAndPrint();
+              try { printWin.focus(); printWin.print(); } catch (e) {}
+            }, 600);
+          } else {
+            // 若瀏覽器阻擋彈出視窗，自動改用隱形 iframe 直接呼叫原生 PDF 列印
+            const oldFrame = document.getElementById('offline-pdf-iframe');
+            if (oldFrame) oldFrame.remove();
+            const iframe = document.createElement('iframe');
+            iframe.id = 'offline-pdf-iframe';
+            iframe.style.position = 'fixed';
+            iframe.style.right = '0';
+            iframe.style.bottom = '0';
+            iframe.style.width = '0';
+            iframe.style.height = '0';
+            iframe.style.border = '0';
+            document.body.appendChild(iframe);
+            const iDoc = iframe.contentWindow.document;
+            iDoc.open();
+            iDoc.write(docHtml);
+            iDoc.close();
+            showPdfExportModal.value = false;
+            setTimeout(() => {
+              try {
+                iframe.contentWindow.focus();
+                iframe.contentWindow.print();
+              } catch (e) {
+                customAlert('無法自動開啟列印視窗，請允許瀏覽器彈出視窗後再試一次！');
+              }
+            }, 600);
+          }
+        };
+
         return {
           appState, currentUser, myTrips, getTripCardStatus, createNewTrip, duplicateTrip, openTrip, backToDashboard, loginWithGoogle, guestLogin, logout, deleteTripFromCloud, copyShareLink,
           isOwner, hasEditPermission, isEditor, isSetup, setupData, generateTrip, openSetup, closeSetup,
@@ -5934,6 +6516,7 @@
           showPassengerManager, frequentPassengers, passengerForm, isEditingPassenger, showImportModal, importTargetFlightIndex, selectedImportIds,
           openPassengerManager, editPassenger, savePassengerForm, deletePassenger, openImportModal, confirmImportPassengers, toggleImportSelection,
           activeAccHotelIdx, activeAccModalType, openAccModal, closeAccModal,
+          showPdfExportModal, pdfOptions, openPdfExportModal, setPdfSectionsPreset, generateOfflinePdf,
           imgZoom, imgPanX, imgPanY, isDraggingImg, resetImgZoom, closeActiveImage, zoomInImg, zoomOutImg, toggleDoubleClickZoom, handleImageWheel, handleMouseDown, handleMouseMove, handleMouseUp, handleTouchStart, handleTouchMove, handleTouchEnd, prevImage, nextImage
         }
       }
