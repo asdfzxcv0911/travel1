@@ -2,14 +2,14 @@
  * ============================================================================
  * 智慧旅遊計畫 - 航班登機證專業美化獨立外掛 (flight-plugin.js)
  * 架構：IIFE + Vue 3 Instance Safe Hooking + Non-Invasive Isolated DOM
- * 特點：完全不修改 index.html 與 travel-plugin.js，隨時可獨立插拔
- * 內含 6 大專業旅遊 App 功能與彈性顯示控制：
+ * 特點：完全不修改 index.html / travel-plugin.js / transport-plugin.js / hotel-plugin.js
+ * 內含 6 大專業旅遊 App 功能與零閃爍體驗：
  *   1. 🎨 航空公司專屬品牌漸層換膚（星宇/長榮/華航/虎航/JAL/ANA/樂桃/國泰/大韓等）
  *   2. 🎫 真實 Apple Wallet 登機證票卡（左右打孔缺口、飛行弧線、手機零亂跨行、條碼頁尾）
  *   3. 📊 頂部 Flighty 風格全航程飛行總覽儀表板（彈性開關、預設隱藏以保持清爽）
  *   4. 🔐 獨立「機票訂單編號」隱私收納匣（僅主編者可見、彈性開關預設隱藏、自動合併與遮蔽）
  *   5. 📋 航班編號點擊複製 ＋ 快捷動作列（線上報到 / 航班動態 / 全螢幕登機證）
- *   6. 📱 全螢幕大字體登機證模式（支援上下段切換、點擊憑證呼叫原版雙指縮放放大鏡）
+ *   6. ⚡ Vue post-flush 零閃爍同步渲染 ＋ 預覽與分享連結徹底隱藏原始卡片
  * ============================================================================
  */
 (() => {
@@ -20,7 +20,7 @@
   window.__SMART_FLIGHT_PLUGIN_LOADED__ = true;
 
   // ==========================================================================
-  // 1. 外掛獨立狀態管理（偏好設定獨立存放於 localStorage，不更動雲端資料庫結構）
+  // 1. 外掛獨立狀態管理（偏好設定存放於 localStorage，不更動雲端資料庫結構）
   // ==========================================================================
   const PREF_KEY = 'smarttravel_flight_prefs_v1';
 
@@ -203,7 +203,6 @@
     for (const item of AIRLINE_THEMES) {
       if (item.match.some(kw => hay.includes(kw))) return item;
     }
-    // 依去程 / 回程 / 國內線 / 中轉預設高質感漸層
     if (flight?.bound === '回程') {
       return {
         code: 'RETURN',
@@ -366,7 +365,7 @@
     } else if (nextDiffDays === 1) {
       countdown = {
         type: 'soon',
-        text: `⏰ 明天就要起飛囉！別忘了確認護照、登機證與網路報到`
+        text: '⏰ 明天就要起飛囉！別忘了確認護照、登機證與網路報到'
       };
     } else if (nextDiffDays !== null && nextDiffDays > 1) {
       const segName = nextFlight?.bound || '出發';
@@ -410,7 +409,7 @@
   }
 
   /**
-   * 產生精美的純 CSS 裝飾條碼（登機證真實票券感）
+   * 產生精美的純 SVG 裝飾條碼（登機證真實票券感）
    */
   function renderBarcodeSvg(seedStr) {
     const str = String(seedStr || 'SMARTTRAVEL2026');
@@ -1451,7 +1450,6 @@
     overlayRootEl.appendChild(modalHostEl);
     document.body.appendChild(overlayRootEl);
 
-    // 浮層點擊委派
     modalHostEl.addEventListener('click', handleStageOrModalClick);
   }
 
@@ -1530,20 +1528,6 @@
     if (stage) stage.remove();
     state.lastStageHtml = '';
   }
-    if (nativeViewEl && nativeViewEl.parentElement && stage.nextSibling !== nativeViewEl) {
-      nativeViewEl.parentElement.insertBefore(stage, nativeViewEl);
-    }
-    return stage;
-  }
-
-  function cleanupInlineStage() {
-    if (state.nativeViewEl) {
-      try { state.nativeViewEl.removeAttribute('data-sfp-hidden'); } catch (e) {}
-      state.nativeViewEl = null;
-    }
-    const stage = document.getElementById('sfp-inline-stage');
-    if (stage) stage.remove();
-  }
 
   // ==========================================================================
   // 7. 渲染單張 Apple Wallet 登機證票卡（支援列表模式 & 全螢幕大字模式）
@@ -1582,7 +1566,7 @@
       ? `<button type="button" class="sfp-flightno-badge" data-act="copy" data-text="${esc(flightNoStr)}" data-label="航班編號 ${esc(flightNoStr)}" title="點擊複製航班編號">
           <span>${esc(flightNoStr)}</span><span style="font-size:10px;opacity:0.9;">📋</span>
          </button>`
-      : `<span class="sfp-flightno-badge" style="cursor:default;opacity:0.7;">未填班號</span>`;
+      : '<span class="sfp-flightno-badge" style="cursor:default;opacity:0.7;">未填班號</span>';
 
     // 快捷動作列（線上報到 / 航班動態 / 全螢幕登機證）
     const checkInUrl = buildOnlineCheckInUrl(flight, theme);
@@ -1727,7 +1711,7 @@
   }
 
   // ==========================================================================
-  // 8. 渲染航班主舞台（嚴格依權限與彈性開關組裝）
+  // 8. 渲染航班主舞台（零閃爍同步替換 ＋ 權限與彈性開關控制）
   // ==========================================================================
   function renderFlightStageNow(retryCount = 0) {
     const vm = state.vm;
@@ -1777,42 +1761,6 @@
           <button type="button" class="sfp-mode-banner-btn" data-act="lock-all">💾 全部完成並看登機證</button>
         </div>
       `);
-      return;
-    }
-    state.nativeViewEl = nativeViewEl;
-    const stage = ensureInlineStage(nativeViewEl);
-
-    const flights = Array.isArray(vm.tripData?.flights) ? vm.tripData.flights : [];
-    const hasUnlocked = Boolean(vm.isEditor && flights.some(f => !f.isLocked));
-
-    // 預覽模式與朋友分享連結：強制只顯示精美登機證，徹底移除原始版面
-    const effectiveProMode = vm.isEditor ? state.proMode : true;
-
-    // 狀態 A：僅限「編輯者」於編輯模式手動切換檢視原始卡片
-    if (vm.isEditor && !effectiveProMode) {
-      nativeViewEl.removeAttribute('data-sfp-hidden');
-      stage.innerHTML = `
-        <div class="sfp-mode-banner">
-          <div class="sfp-mode-banner-text">
-            📋 目前暫時顯示原始卡片版面（預覽與分享連結只會呈現精美登機證）
-          </div>
-          <button type="button" class="sfp-mode-banner-btn" data-act="mode-pro">✨ 返回登機證</button>
-        </div>
-      `;
-      return;
-    }
-
-    // 狀態 B：有航班處於解鎖編輯中 -> 保留原生 Vue 表單 100% 正常運作，上方掛上快速返回條
-    if (hasUnlocked) {
-      nativeViewEl.removeAttribute('data-sfp-hidden');
-      stage.innerHTML = `
-        <div class="sfp-mode-banner">
-          <div class="sfp-mode-banner-text">
-            ✏️ 目前有航班正在編輯中，編輯完成後點擊卡片右上角 💾 即可回到登機證介面
-          </div>
-          <button type="button" class="sfp-mode-banner-btn" data-act="lock-all">💾 全部完成並看登機證</button>
-        </div>
-      `;
       return;
     }
 
@@ -1910,7 +1858,7 @@
         <div class="sfp-empty">
           <div style="font-size:38px;margin-bottom:8px;">✈️</div>
           <div style="font-size:14px;font-weight:800;color:#64748b;margin-bottom:14px;">尚未新增任何航班資訊</div>
-          ${vm.isEditor ? `<button type="button" class="sfp-add-btn" data-act="add-flight">＋ 新增第一筆航班</button>` : ''}
+          ${vm.isEditor ? '<button type="button" class="sfp-add-btn" data-act="add-flight">＋ 新增第一筆航班</button>' : ''}
         </div>
       `
       : `<div class="sfp-pass-list">${flights.map((f, idx) => renderBoardingPassCard(f, idx, false)).join('')}</div>`;
@@ -1964,47 +1912,6 @@
       renderFlightStageNow(0);
       if (state.modalFlightIdx !== null) renderFullscreenModal();
     });
-  }
-    // 監聽主程式相關響應式狀態，使用 flush:'post' 在瀏覽器繪製前同步完成替換（零閃爍）
-    if (typeof vm.$watch === 'function') {
-      vm.$watch(() => vm.appState, () => scheduleRender(true), { flush: 'post' });
-      vm.$watch(() => vm.currentView, (view) => {
-        if (view !== '航班') closeFullscreenModal();
-        scheduleRender(true);
-      }, { flush: 'post' });
-      vm.$watch(() => vm.isEditor, (editing) => {
-        if (!editing) {
-          state.proMode = true;
-          state.settingsOpen = false;
-        }
-        scheduleRender(true);
-      }, { flush: 'post' });
-      vm.$watch(() => vm.isOwner, () => scheduleRender(true), { flush: 'post' });
-      vm.$watch(() => vm.tripData?.flights, () => scheduleRender(false), { deep: true, flush: 'post' });
-      vm.$watch(() => vm.tripData?.startDate, () => scheduleRender(false), { flush: 'post' });
-    } else {
-      setInterval(() => {
-        if (vm.appState === 'TRIP' && vm.currentView === '航班') {
-          renderFlightStageNow();
-        }
-      }, 600);
-    }
-
-    scheduleRender(true);
-  }
-
-  function bootstrap() {
-    let attempts = 0;
-    const timer = setInterval(() => {
-      attempts += 1;
-      const proxy = findVueProxy();
-      if (proxy) {
-        clearInterval(timer);
-        attachToVue(proxy);
-      } else if (attempts > 400) {
-        clearInterval(timer);
-      }
-    }, 30);
   }
 
   // ==========================================================================
@@ -2081,55 +1988,55 @@
     if (act === 'mode-pro') {
       state.proMode = true;
       state.settingsOpen = false;
-      renderFlightStageNow();
+      renderFlightStageNow(0);
     } else if (act === 'mode-raw') {
       if (vm.isEditor) {
         state.proMode = false;
         state.settingsOpen = false;
-        renderFlightStageNow();
+        renderFlightStageNow(0);
       }
     } else if (act === 'toggle-settings') {
       state.settingsOpen = !state.settingsOpen;
-      renderFlightStageNow();
+      renderFlightStageNow(0);
     } else if (act === 'toggle-overview') {
       state.showOverview = !state.showOverview;
       savePrefs();
-      renderFlightStageNow();
+      renderFlightStageNow(0);
     } else if (act === 'toggle-vault-show') {
       e.stopPropagation();
       state.showOrderVault = !state.showOrderVault;
       savePrefs();
-      renderFlightStageNow();
+      renderFlightStageNow(0);
     } else if (act === 'toggle-mask') {
       e.stopPropagation();
       state.maskOrderNo = !state.maskOrderNo;
       savePrefs();
-      renderFlightStageNow();
+      renderFlightStageNow(0);
     } else if (act === 'add-flight') {
       if (vm.isEditor && typeof vm.addFlight === 'function') {
         vm.addFlight();
-        scheduleRender();
+        scheduleRender(false);
       }
     } else if (act === 'edit-flight') {
       if (vm.isEditor && flights[idx]) {
         flights[idx].isLocked = false;
-        scheduleRender();
+        scheduleRender(false);
       }
     } else if (act === 'lock-all') {
       if (vm.isEditor) {
         flights.forEach(f => { f.isLocked = true; });
         state.proMode = true;
-        scheduleRender();
+        scheduleRender(false);
       }
     } else if (act === 'move-up') {
       if (vm.isEditor && typeof vm.moveFlightUp === 'function') {
         vm.moveFlightUp(idx);
-        scheduleRender();
+        scheduleRender(false);
       }
     } else if (act === 'move-down') {
       if (vm.isEditor && typeof vm.moveFlightDown === 'function') {
         vm.moveFlightDown(idx);
-        scheduleRender();
+        scheduleRender(false);
       }
     } else if (act === 'delete-flight') {
       if (vm.isEditor && typeof vm.removeFlight === 'function') {
@@ -2137,17 +2044,17 @@
         if (typeof vm.customConfirm === 'function') {
           vm.customConfirm(`確定要刪除「${label}」嗎？`, () => {
             vm.removeFlight(idx);
-            scheduleRender();
+            scheduleRender(false);
           });
         } else {
           vm.removeFlight(idx);
-          scheduleRender();
+          scheduleRender(false);
         }
       }
     } else if (act === 'toggle-pax') {
       if (flights[idx]) {
         flights[idx].showPax = flights[idx].showPax === false ? true : false;
-        renderFlightStageNow();
+        renderFlightStageNow(0);
       }
     } else if (act === 'copy') {
       e.stopPropagation();
@@ -2198,36 +2105,37 @@
 
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && state.modalFlightIdx !== null) {
+        if (vm.activeImage) return;
         closeFullscreenModal();
       }
     });
 
-    // 監聽主程式相關響應式狀態，即時同步精美登機證
+    // 使用 flush: 'post' 在瀏覽器繪製前同步完成替換，徹底消除分頁切換閃爍
     if (typeof vm.$watch === 'function') {
-      vm.$watch(() => vm.appState, () => scheduleRender());
+      vm.$watch(() => vm.appState, () => scheduleRender(true), { flush: 'post' });
       vm.$watch(() => vm.currentView, (view) => {
         if (view !== '航班') closeFullscreenModal();
-        scheduleRender();
-      });
+        scheduleRender(true);
+      }, { flush: 'post' });
       vm.$watch(() => vm.isEditor, (editing) => {
         if (!editing) {
           state.proMode = true;
           state.settingsOpen = false;
         }
-        scheduleRender();
-      });
-      vm.$watch(() => vm.isOwner, () => scheduleRender());
-      vm.$watch(() => vm.tripData?.flights, () => scheduleRender(), { deep: true });
-      vm.$watch(() => vm.tripData?.startDate, () => scheduleRender());
+        scheduleRender(true);
+      }, { flush: 'post' });
+      vm.$watch(() => vm.isOwner, () => scheduleRender(true), { flush: 'post' });
+      vm.$watch(() => vm.tripData?.flights, () => scheduleRender(false), { deep: true, flush: 'post' });
+      vm.$watch(() => vm.tripData?.startDate, () => scheduleRender(false), { flush: 'post' });
     } else {
       setInterval(() => {
         if (vm.appState === 'TRIP' && vm.currentView === '航班') {
-          renderFlightStageNow();
+          renderFlightStageNow(0);
         }
       }, 600);
     }
 
-    scheduleRender();
+    scheduleRender(true);
   }
 
   function bootstrap() {
@@ -2238,10 +2146,10 @@
       if (proxy) {
         clearInterval(timer);
         attachToVue(proxy);
-      } else if (attempts > 150) {
+      } else if (attempts > 400) {
         clearInterval(timer);
       }
-    }, 100);
+    }, 30);
   }
 
   if (document.readyState === 'loading') {
