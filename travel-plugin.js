@@ -1481,53 +1481,71 @@
     const t = state.vm.tripData || {};
     const groups = [];
 
-    // 1. 住宿資訊 (中英文名、地址、電話)
-    if (Array.isArray(t.accommodations) && t.accommodations.length > 0) {
+    // 去重收集器：忽略前後空白、多餘空格/換行與英文字母大小寫，重複項目只保留第一筆
+    const createUniqueCollector = () => {
       const items = [];
+      const seen = new Set();
+      return {
+        items,
+        add(label, value) {
+          if (value === null || value === undefined) return;
+          const cleanVal = String(value).trim();
+          if (!cleanVal) return;
+          const key = cleanVal.replace(/\s+/g, ' ').toLowerCase();
+          if (seen.has(key)) return;
+          seen.add(key);
+          items.push({ label, value: cleanVal });
+        }
+      };
+    };
+
+    // 1. 住宿資訊 (中英文名、地址、電話，重複入住的相同資料只保留一筆)
+    if (Array.isArray(t.accommodations) && t.accommodations.length > 0) {
+      const col = createUniqueCollector();
       t.accommodations.forEach(h => {
-        const prefix = h.name || '住宿';
-        if (h.nameEn) items.push({ label: `${prefix} · 英文飯店名`, value: h.nameEn });
-        if (h.address) items.push({ label: `${prefix} · 地址`, value: h.address });
-        if (h.phone) items.push({ label: `${prefix} · 電話`, value: h.phone });
-        if (h.bookingRef) items.push({ label: `${prefix} · 訂房代號`, value: h.bookingRef });
+        const prefix = (h.name || '住宿').trim();
+        col.add(`${prefix} · 英文飯店名`, h.nameEn);
+        col.add(`${prefix} · 地址`, h.address);
+        col.add(`${prefix} · 電話`, h.phone);
+        col.add(`${prefix} · 訂房代號`, h.bookingRef);
       });
-      if (items.length > 0) groups.push({ title: '🏨 飯店名稱、地址與電話', items });
+      if (col.items.length > 0) groups.push({ title: '🏨 飯店名稱、地址與電話', items: col.items });
     }
 
-    // 2. 航班訂位代號 / 單號
+    // 2. 航班訂位代號 / 單號 (去回程同代號也自動合併保留一筆)
     if (Array.isArray(t.flights) && t.flights.length > 0) {
-      const items = [];
+      const col = createUniqueCollector();
       t.flights.forEach(f => {
         const tag = `${f.bound || '航班'} ${f.depCode || ''}→${f.arrCode || ''}`.trim();
-        if (f.bookingRef) items.push({ label: `${tag} · 訂位代號/班號`, value: f.bookingRef });
-        if (f.orderNo && state.vm.isOwner) items.push({ label: `${tag} · 訂單編號`, value: f.orderNo });
+        col.add(`${tag} · 訂位代號/班號`, f.bookingRef);
+        if (state.vm.isOwner) col.add(`${tag} · 訂單編號`, f.orderNo);
       });
-      if (items.length > 0) groups.push({ title: '✈️ 航班訂位代號', items });
+      if (col.items.length > 0) groups.push({ title: '✈️ 航班訂位代號', items: col.items });
     }
 
-    // 3. 交通票券與租車
+    // 3. 交通票券與租車 (相同營業所地址、電話或確認碼只保留一筆)
     if (Array.isArray(t.transports) && t.transports.length > 0) {
-      const items = [];
+      const col = createUniqueCollector();
       t.transports.forEach(tr => {
-        const tag = tr.name || tr.type || '交通';
-        if (tr.bookingRef) items.push({ label: `${tag} · 確認/訂位編號`, value: tr.bookingRef });
-        if (tr.orderNo) items.push({ label: `${tag} · 訂單/座位`, value: tr.orderNo });
-        if (tr.depAddress) items.push({ label: `${tag} · 取車營業所地址`, value: tr.depAddress });
-        if (tr.depPhone) items.push({ label: `${tag} · 營業所電話`, value: tr.depPhone });
+        const tag = (tr.name || tr.type || '交通').trim();
+        col.add(`${tag} · 確認/訂位編號`, tr.bookingRef);
+        col.add(`${tag} · 訂單/座位`, tr.orderNo);
+        col.add(`${tag} · 取車營業所地址`, tr.depAddress);
+        col.add(`${tag} · 營業所電話`, tr.depPhone);
       });
-      if (items.length > 0) groups.push({ title: '🚅 交通票券 ＆ 租車確認碼', items });
+      if (col.items.length > 0) groups.push({ title: '🚅 交通票券 ＆ 租車確認碼', items: col.items });
     }
 
     // 4. 入境卡小抄與緊急電話
     if (t.emergencyInfo) {
       const em = t.emergencyInfo;
-      const items = [];
-      if (em.flightNo) items.push({ label: '入境卡 · 抵達航班號', value: em.flightNo });
-      if (em.hotelName) items.push({ label: '入境卡 · 第一晚飯店名稱', value: em.hotelName });
-      if (em.hotelAddress) items.push({ label: '入境卡 · 第一晚飯店地址', value: em.hotelAddress });
-      if (em.hotelPhone) items.push({ label: '入境卡 · 第一晚飯店電話', value: em.hotelPhone });
-      if (em.insuranceInfo) items.push({ label: '🆘 旅平險與救援資訊', value: em.insuranceInfo });
-      if (items.length > 0) groups.push({ title: '🛂 入境卡小抄 ＆ 緊急資訊', items });
+      const col = createUniqueCollector();
+      col.add('入境卡 · 抵達航班號', em.flightNo);
+      col.add('入境卡 · 第一晚飯店名稱', em.hotelName);
+      col.add('入境卡 · 第一晚飯店地址', em.hotelAddress);
+      col.add('入境卡 · 第一晚飯店電話', em.hotelPhone);
+      col.add('🆘 旅平險與救援資訊', em.insuranceInfo);
+      if (col.items.length > 0) groups.push({ title: '🛂 入境卡小抄 ＆ 緊急資訊', items: col.items });
     }
 
     const bodyContent = groups.length === 0
