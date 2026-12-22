@@ -10,13 +10,101 @@
  *   4. 💱 隨手匯率＆退稅計算機 (沿用系統即時匯率、支援免稅 10%/8%、折扣與多人分攤)
  *   5. 📋 重要資訊一鍵速抄卡 (彙整飯店中英文名/地址/電話、訂位代號、入境資訊，自動去重一鍵複製)
  *   6. ⬆️ 一鍵回頂部浮動按鈕 (自動避開右下角新增花費按鈕)
- *   7. 🚆 交通視覺全面升級 (時間軸美化 ＋ 日系轉乘票卡 ＋ 整日電車路線動線圖，手機寬度最佳化)
+ *   7. 🚆 交通視覺全面升級 (時間軸可愛膠囊美化 ＋ 日系轉乘票卡 ＋ 整日電車路線動線圖)
  *   8. 📄 離線 PDF 手冊美學重排引擎 (自動隱藏所有網址、省略空欄位、電腦/平板/手機與 A4 列印全自適應)
  * ============================================================================
  */
-// ... existing code ...
+(() => {
+  'use strict';
+
+  // 防止重複載入
+  if (window.__SMART_TRAVEL_PLUGIN_LOADED__) return;
+  window.__SMART_TRAVEL_PLUGIN_LOADED__ = true;
+
+  // ==========================================================================
+  // 1. 全域狀態管理（與主程式完全隔離）
+  // ==========================================================================
+  const MAX_HISTORY = 40;
+  const state = {
+    vm: null,
+    lastTripId: null,
+    history: [],
+    historyIndex: -1,
+    lastSnapshotStr: '',
+    lastItemCount: null,
+    isRestoring: false,
+    snapshotTimer: null,
+    toastTimer: null,
+    activeModal: null, // 'search' | 'calc' | 'copy' | 'ticket' | 'route' | null
+    searchQuery: '',
+    searchCategory: 'ALL',
+    calcCurrency: 'JPY',
+    calcAmount: '',
+    calcTaxMode: 'none', // 'none' | 'tax10' | 'tax8' | 'off10' | 'off20'
+    calcSplit: 1,
+    ticketDayIdx: 0,
+    ticketSegIdx: 0,
+    routeDayIdx: 0,
+    bodyPrevOverflow: '',
+    htmlPrevOverflow: ''
+  };
+
+  let rootEl = null;
+  let dockEl = null;
+  let topBtnEl = null;
+  let toastEl = null;
+  let modalHostEl = null;
+
+  // ==========================================================================
+  // 2. 基礎工具函式
+  // ==========================================================================
+  function esc(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function cloneData(obj) {
+    try {
+      return JSON.parse(JSON.stringify(obj));
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function copyToClipboardText(text) {
+    const str = String(text || '').trim();
+    if (!str) return Promise.resolve(false);
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      return navigator.clipboard.writeText(str).then(() => true).catch(() => fallbackCopy(str));
+    }
+    return Promise.resolve(fallbackCopy(str));
+  }
+
+  function fallbackCopy(str) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = str;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.top = '-9999px';
+      ta.style.left = '-9999px';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return ok;
+    } catch (e) {
+      return false;
+    }
+  }
+
   /**
-   * 交通時間友善格式化 (例：95 -> 1小時 35分)
+   * 交通時間友善格式化 (例：95 -> 1小時35分)
    */
   function formatDurationCN(val) {
     const m = parseInt(val, 10);
@@ -40,17 +128,99 @@
   }
 
   /**
+   * 依交通方式取得日系主題配色與圖示
+   */
+  function getTransitTheme(method, customMethod) {
+    const label = method === '自訂' ? ((customMethod || '').trim() || '自訂交通') : (method || '地鐵/捷運');
+    switch (method) {
+      case '走路':
+        return {
+          icon: '🚶', label,
+          accent: '#10b981', soft: '#ecfdf5', border: '#a7f3d0', text: '#065f46',
+          grad: 'linear-gradient(135deg, #10b981, #059669)', railStyle: 'dashed', mapsMode: 'walking'
+        };
+      case '地鐵/捷運':
+        return {
+          icon: '🚇', label,
+          accent: '#2563eb', soft: '#eff6ff', border: '#bfdbfe', text: '#1e40af',
+          grad: 'linear-gradient(135deg, #2563eb, #1d4ed8)', railStyle: 'solid', mapsMode: 'transit'
+        };
+      case '高鐵/新幹線':
+        return {
+          icon: '🚄', label,
+          accent: '#7c3aed', soft: '#f5f3ff', border: '#ddd6fe', text: '#5b21b6',
+          grad: 'linear-gradient(135deg, #7c3aed, #6d28d9)', railStyle: 'solid', mapsMode: 'transit'
+        };
+      case '台鐵/火車':
+        return {
+          icon: '🚂', label,
+          accent: '#4f46e5', soft: '#eef2ff', border: '#c7d2fe', text: '#3730a3',
+          grad: 'linear-gradient(135deg, #4f46e5, #4338ca)', railStyle: 'solid', mapsMode: 'transit'
+        };
+      case '公車/客運':
+        return {
+          icon: '🚌', label,
+          accent: '#0d9488', soft: '#f0fdfa', border: '#99f6e4', text: '#115e59',
+          grad: 'linear-gradient(135deg, #0d9488, #0f766e)', railStyle: 'solid', mapsMode: 'transit'
+        };
+      case '自駕':
+        return {
+          icon: '🚗', label,
+          accent: '#ea580c', soft: '#fff7ed', border: '#fed7aa', text: '#9a3412',
+          grad: 'linear-gradient(135deg, #f97316, #ea580c)', railStyle: 'solid', mapsMode: 'driving'
+        };
+      case '計程車':
+        return {
+          icon: '🚕', label,
+          accent: '#d97706', soft: '#fffbeb', border: '#fde68a', text: '#92400e',
+          grad: 'linear-gradient(135deg, #f59e0b, #b45309)', railStyle: 'solid', mapsMode: 'driving'
+        };
+      case '渡輪':
+        return {
+          icon: '🚢', label,
+          accent: '#0284c7', soft: '#f0f9ff', border: '#bae6fd', text: '#075985',
+          grad: 'linear-gradient(135deg, #0ea5e9, #0284c7)', railStyle: 'dashed', mapsMode: 'transit'
+        };
+      case '飛機':
+        return {
+          icon: '✈️', label,
+          accent: '#0369a1', soft: '#f0f9ff', border: '#7dd3fc', text: '#0c4a6e',
+          grad: 'linear-gradient(135deg, #0284c7, #1e3a8a)', railStyle: 'dashed', mapsMode: 'transit'
+        };
+      default:
+        return {
+          icon: '📍', label,
+          accent: '#475569', soft: '#f8fafc', border: '#cbd5e1', text: '#1e293b',
+          grad: 'linear-gradient(135deg, #475569, #334155)', railStyle: 'solid', mapsMode: 'transit'
+        };
+    }
+  }
+
+  /**
+   * 組合原生 Google Maps 路線導航連結（另開原生 App / 分頁，絕不當機）
+   */
+  function buildMapsDirUrl(fromItem, toItem, method, destination) {
+    const destPrefix = (destination || '').trim();
+    const cleanName = (item) => {
+      const act = (item?.activity || '').trim();
+      if (!act) return destPrefix;
+      return destPrefix && !act.includes(destPrefix) ? `${destPrefix} ${act}` : act;
+    };
+    const origin = cleanName(fromItem);
+    const dest = cleanName(toItem);
+    const theme = getTransitTheme(method);
+    return `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(origin)}&destination=${encodeURIComponent(dest)}&travelmode=${encodeURIComponent(theme.mapsMode)}`;
+  }
+
+  /**
    * PDF 專用網址清除器：徹底隱藏所有 http/https/www/短網址與殘留空白標籤
    */
   function stripUrls(str) {
     if (str === null || str === undefined) return '';
     let s = String(str);
-    // 移除 http(s)://、www. 與常見地圖/縮址連結，遇到空白或中文標點即止，避免誤刪中文內容
     s = s.replace(/(?:https?:\/\/|www\.)[^\s<>"'）)】》」』，。；、]+/gi, '');
     s = s.replace(/\b(?:maps\.app\.goo\.gl|goo\.gl\/maps|g\.page|bit\.ly|tinyurl\.com|reurl\.cc)\/[^\s<>"'）)】》」』，。；、]+/gi, '');
-    // 移除網址被刪掉後殘留的空括號
     s = s.replace(/[（(\[【]\s*[）)\]】]/g, '');
-    // 逐行整理：清掉只剩「地圖：」「網址：」等空標籤的行，保留原有換行結構
     const lines = s.split(/\r?\n/).map(line => {
       let l = line.replace(/\s{2,}/g, ' ').trim();
       if (/^(?:google\s*maps?|maps?|url|link|web|官網|網站|網址|連結|地圖|導航|食記|參考|菜單|訂位|預約)?\s*[:：\-—–|｜•·,，。、]*$/i.test(l)) {
@@ -73,7 +243,7 @@
   }
 
   /**
-   * PDF 常用會話離線備用字典（與主程式同步，零侵入讀取）
+   * PDF 常用會話離線備用字典
    */
   const PDF_PHRASES = {
     'ja-JP': {
@@ -246,18 +416,199 @@
       ]
     }
   };
-// ... existing code ...
+
+  // ==========================================================================
+  // 3. 獨立外掛樣式注入（#stp-plugin-root 專屬命名空間 + 時間軸可愛膠囊 CSS 美化）
+  // ==========================================================================
+  function injectStyles() {
+    if (document.getElementById('stp-plugin-styles')) return;
+    const style = document.createElement('style');
+    style.id = 'stp-plugin-styles';
+    style.textContent = `
+      #stp-plugin-root, #stp-plugin-root * {
+        box-sizing: border-box;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang TC", "Microsoft JhengHei", sans-serif;
+      }
+
+      /* 左下角毛玻璃懸浮工具列 */
+      .stp-dock {
+        position: fixed;
+        left: 12px;
+        bottom: 16px;
+        z-index: 450;
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        padding: 5px 7px;
+        border-radius: 999px;
+        background: rgba(15, 23, 42, 0.88);
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        box-shadow: 0 10px 28px rgba(15, 23, 42, 0.28);
+        max-width: calc(100vw - 24px);
+        overflow-x: auto;
+        scrollbar-width: none;
+      }
+      .stp-dock::-webkit-scrollbar { display: none; }
+      .stp-dock.stp-hidden { display: none !important; }
+
+      .stp-dock-btn {
+        height: 34px;
+        min-width: 34px;
+        padding: 0 8px;
+        border: none;
+        border-radius: 999px;
+        background: transparent;
+        color: #f8fafc;
+        font-size: 13px;
+        font-weight: 800;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 4px;
+        white-space: nowrap;
+        flex-shrink: 0;
+        transition: background 0.16s ease, transform 0.12s ease, opacity 0.16s ease;
+      }
+      .stp-dock-btn:hover:not(:disabled) {
+        background: rgba(255, 255, 255, 0.16);
+      }
+      .stp-dock-btn:active:not(:disabled) {
+        transform: scale(0.94);
+      }
+      .stp-dock-btn:disabled {
+        opacity: 0.34;
+        cursor: not-allowed;
+      }
+      .stp-dock-sep {
+        width: 1px;
+        height: 18px;
+        background: rgba(255, 255, 255, 0.2);
+        margin: 0 2px;
+        flex-shrink: 0;
+      }
       .stp-btn-label {
         display: none;
       }
       @media (min-width: 640px) {
         .stp-btn-label { display: inline; }
-        .stp-dock { left: 20px; bottom: 22px; padding: 7px 10px; gap: 6px; }
+        .stp-dock { left: 20px; bottom: 22px; padding: 6px 10px; gap: 5px; }
         .stp-dock-btn { height: 36px; min-width: 36px; padding: 0 10px; }
       }
 
-      /* 右下回頂部浮動按鈕 */
-// ... existing code ...
+      /* 右下角回頂部浮動按鈕 */
+      .stp-top-btn {
+        position: fixed;
+        right: 16px;
+        bottom: 20px;
+        z-index: 440;
+        width: 42px;
+        height: 42px;
+        border-radius: 999px;
+        border: 1px solid rgba(255, 255, 255, 0.28);
+        background: rgba(15, 23, 42, 0.78);
+        backdrop-filter: blur(8px);
+        -webkit-backdrop-filter: blur(8px);
+        color: #ffffff;
+        font-size: 17px;
+        font-weight: 900;
+        cursor: pointer;
+        box-shadow: 0 8px 20px rgba(15, 23, 42, 0.24);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        opacity: 0;
+        pointer-events: none;
+        transform: translateY(12px);
+        transition: opacity 0.2s ease, transform 0.2s ease, bottom 0.2s ease;
+      }
+      .stp-top-btn.stp-show {
+        opacity: 1;
+        pointer-events: auto;
+        transform: translateY(0);
+      }
+      .stp-top-btn.stp-lift {
+        bottom: 88px;
+      }
+      @media (min-width: 768px) {
+        .stp-top-btn { right: 24px; bottom: 28px; }
+        .stp-top-btn.stp-lift { bottom: 112px; }
+      }
+
+      /* 底部即時提示 / 誤刪急救條 */
+      .stp-toast {
+        position: fixed;
+        left: 50%;
+        bottom: 66px;
+        transform: translateX(-50%) translateY(16px);
+        z-index: 900;
+        background: rgba(15, 23, 42, 0.94);
+        color: #ffffff;
+        padding: 9px 14px;
+        border-radius: 999px;
+        font-size: 12.5px;
+        font-weight: 800;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        box-shadow: 0 12px 30px rgba(0, 0, 0, 0.3);
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        opacity: 0;
+        pointer-events: none;
+        max-width: calc(100vw - 24px);
+        transition: opacity 0.2s ease, transform 0.2s ease;
+      }
+      .stp-toast.stp-show {
+        opacity: 1;
+        pointer-events: auto;
+        transform: translateX(-50%) translateY(0);
+      }
+      .stp-toast-undo {
+        background: #facc15;
+        color: #0f172a;
+        border: none;
+        border-radius: 999px;
+        padding: 4px 11px;
+        font-size: 12px;
+        font-weight: 900;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .stp-toast-undo:hover { background: #fde047; }
+
+      /* 共用外掛彈窗（背景鎖定＋防捲動穿透） */
+      .stp-backdrop {
+        position: fixed;
+        inset: 0;
+        z-index: 750;
+        background: rgba(15, 23, 42, 0.62);
+        backdrop-filter: blur(4px);
+        -webkit-backdrop-filter: blur(4px);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 12px;
+        overscroll-behavior: contain;
+        touch-action: none;
+      }
+      .stp-modal {
+        width: 100%;
+        max-width: 520px;
+        max-height: 86vh;
+        background: #ffffff;
+        border-radius: 22px;
+        overflow: hidden;
+        box-shadow: 0 24px 55px rgba(15, 23, 42, 0.32);
+        display: flex;
+        flex-direction: column;
+        animation: stpPop 0.2s ease-out;
+      }
+      @keyframes stpPop {
+        from { opacity: 0; transform: scale(0.95) translateY(8px); }
+        to { opacity: 1; transform: scale(1) translateY(0); }
+      }
       .stp-modal-head {
         padding: 14px 16px;
         color: #ffffff;
@@ -307,7 +658,66 @@
         .stp-modal-title { font-size: 16px; }
         .stp-modal-body { padding: 16px; }
       }
-// ... existing code ...
+
+      /* 篩選膠囊列 */
+      .stp-filter-row {
+        display: flex;
+        gap: 6px;
+        overflow-x: auto;
+        padding: 4px 0 8px;
+        scrollbar-width: none;
+      }
+      .stp-filter-row::-webkit-scrollbar { display: none; }
+      .stp-pill {
+        border: 1.5px solid #e2e8f0;
+        background: #ffffff;
+        color: #475569;
+        border-radius: 999px;
+        padding: 5px 11px;
+        font-size: 12px;
+        font-weight: 800;
+        cursor: pointer;
+        white-space: nowrap;
+        flex-shrink: 0;
+        transition: all 0.15s ease;
+      }
+      .stp-pill.stp-active {
+        background: #0f172a;
+        border-color: #0f172a;
+        color: #ffffff;
+      }
+
+      /* 搜尋視窗樣式 */
+      .stp-search-input {
+        width: 100%;
+        border: 2px solid #cbd5e1;
+        border-radius: 14px;
+        padding: 10px 14px;
+        font-size: 14px;
+        font-weight: 700;
+        color: #0f172a;
+        background: #ffffff;
+        outline: none;
+      }
+      .stp-search-input:focus { border-color: #2563eb; }
+      .stp-search-list {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        margin-top: 6px;
+      }
+      .stp-search-item {
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 14px;
+        padding: 11px 12px;
+        cursor: pointer;
+        transition: border-color 0.15s ease, box-shadow 0.15s ease;
+      }
+      .stp-search-item:hover {
+        border-color: #93c5fd;
+        box-shadow: 0 4px 14px rgba(37, 99, 235, 0.08);
+      }
       .stp-search-meta {
         font-size: 11px;
         font-weight: 800;
@@ -324,7 +734,38 @@
         overflow: hidden;
         text-overflow: ellipsis;
       }
-// ... existing code ...
+      .stp-search-title {
+        font-size: 14px;
+        font-weight: 900;
+        color: #0f172a;
+        margin-top: 3px;
+        word-break: break-word;
+      }
+      .stp-search-snippet {
+        font-size: 12px;
+        font-weight: 600;
+        color: #475569;
+        margin-top: 4px;
+        line-height: 1.45;
+        word-break: break-word;
+      }
+
+      /* 匯率計算機樣式 */
+      .stp-calc-display {
+        background: linear-gradient(135deg, #0f172a, #1e293b);
+        color: #ffffff;
+        border-radius: 16px;
+        padding: 14px 16px;
+        margin-bottom: 12px;
+      }
+      .stp-calc-twd {
+        font-size: 30px;
+        font-weight: 900;
+        color: #fde047;
+        line-height: 1.15;
+        margin: 4px 0;
+        font-variant-numeric: tabular-nums;
+      }
       .stp-calc-sub {
         font-size: 12px;
         color: #cbd5e1;
@@ -338,9 +779,123 @@
         line-height: 1.5;
         margin-top: 4px;
       }
+      .stp-calc-box {
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 14px;
+        padding: 12px;
+        margin-bottom: 10px;
+      }
+      .stp-calc-label {
+        font-size: 11px;
+        font-weight: 800;
+        color: #64748b;
+        margin-bottom: 6px;
+        display: block;
+      }
+      .stp-calc-input {
+        width: 100%;
+        border: 2px solid #cbd5e1;
+        border-radius: 12px;
+        padding: 10px 12px;
+        font-size: 20px;
+        font-weight: 900;
+        color: #0f172a;
+        outline: none;
+        font-variant-numeric: tabular-nums;
+      }
+      .stp-calc-input:focus { border-color: #2563eb; }
+      .stp-quick-grid {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: 8px;
+      }
+      .stp-quick-btn {
+        border: 1px solid #cbd5e1;
+        background: #f8fafc;
+        color: #334155;
+        border-radius: 10px;
+        padding: 5px 10px;
+        font-size: 12px;
+        font-weight: 800;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .stp-quick-btn:hover { background: #e2e8f0; }
 
       /* 速抄卡樣式 */
-// ... existing code ...
+      .stp-copy-section {
+        margin-bottom: 14px;
+      }
+      .stp-copy-sec-title {
+        font-size: 12.5px;
+        font-weight: 900;
+        color: #334155;
+        margin: 0 0 8px;
+        display: flex;
+        align-items: center;
+        gap: 5px;
+      }
+      .stp-copy-card {
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 14px;
+        padding: 10px 12px;
+        margin-bottom: 8px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+      .stp-copy-info {
+        flex: 1;
+        min-width: 0;
+      }
+      .stp-copy-lbl {
+        font-size: 11px;
+        font-weight: 800;
+        color: #64748b;
+        margin-bottom: 2px;
+      }
+      .stp-copy-val {
+        font-size: 13.5px;
+        font-weight: 900;
+        color: #0f172a;
+        line-height: 1.4;
+        word-break: break-word;
+      }
+      .stp-copy-btn {
+        border: 1.5px solid #bfdbfe;
+        background: #eff6ff;
+        color: #1d4ed8;
+        border-radius: 10px;
+        padding: 7px 11px;
+        font-size: 12px;
+        font-weight: 800;
+        cursor: pointer;
+        white-space: nowrap;
+        flex-shrink: 0;
+        transition: background 0.15s ease;
+      }
+      .stp-copy-btn:hover { background: #dbeafe; }
+
+      /* ====================================================================
+       * 方案 C-1：原本時間軸純 CSS 可愛交通膠囊美化（零 DOM 破壞）
+       * ==================================================================== */
+      #app .group > div[class*="h-[30px]"] {
+        height: 44px !important;
+        position: relative !important;
+      }
+      #app .group > div[class*="h-[30px]"]::before {
+        content: "";
+        position: absolute;
+        left: 20px;
+        top: 0;
+        bottom: 0;
+        border-left: 2.5px dashed #cbd5e1;
+        pointer-events: none;
+      }
       /* 交通膠囊本體升級：移至卡片左緣對齊不切邊、統一立體票卡感，強制單行不跨行 */
       #app .group > div[class*="h-[30px]"] > div[class*="rounded-full"] {
         left: 6px !important;
@@ -482,7 +1037,6 @@
         font-weight: 900;
         white-space: nowrap;
       }
-      /* 票券打孔虛線分隔條 */
       .stp-ticket-perf {
         position: relative;
         border-top: 2px dashed #cbd5e1;
@@ -839,7 +1393,703 @@
     `;
     document.head.appendChild(style);
   }
-// ... existing code ...
+
+  // ==========================================================================
+  // 4. 建立外掛獨立 DOM 容器（掛載於 body 尾端，完全在 #app 之外）
+  // ==========================================================================
+  function createPluginDom() {
+    if (document.getElementById('stp-plugin-root')) return;
+
+    rootEl = document.createElement('div');
+    rootEl.id = 'stp-plugin-root';
+
+    // 左下角工具列
+    dockEl = document.createElement('div');
+    dockEl.className = 'stp-dock stp-hidden';
+    dockEl.innerHTML = `
+      <button type="button" class="stp-dock-btn" id="stp-btn-undo" title="上一步 (Ctrl+Z)" disabled>
+        <span>↩️</span><span class="stp-btn-label">上一步</span>
+      </button>
+      <button type="button" class="stp-dock-btn" id="stp-btn-redo" title="下一步 (Ctrl+Y)" disabled>
+        <span>↪️</span><span class="stp-btn-label">下一步</span>
+      </button>
+      <span class="stp-dock-sep" id="stp-dock-sep"></span>
+      <button type="button" class="stp-dock-btn" id="stp-btn-route" title="整日電車路線動線圖">
+        <span>🚆</span><span class="stp-btn-label">動線</span>
+      </button>
+      <button type="button" class="stp-dock-btn" id="stp-btn-search" title="全行程關鍵字搜尋">
+        <span>🔍</span><span class="stp-btn-label">搜尋</span>
+      </button>
+      <button type="button" class="stp-dock-btn" id="stp-btn-calc" title="隨手匯率＆退稅計算機">
+        <span>💱</span><span class="stp-btn-label">匯率</span>
+      </button>
+      <button type="button" class="stp-dock-btn" id="stp-btn-copy" title="重要資訊一鍵速抄卡">
+        <span>📋</span><span class="stp-btn-label">速抄</span>
+      </button>
+    `;
+
+    // 右下角回頂部按鈕
+    topBtnEl = document.createElement('button');
+    topBtnEl.type = 'button';
+    topBtnEl.className = 'stp-top-btn';
+    topBtnEl.title = '回到頂部';
+    topBtnEl.textContent = '⬆️';
+    topBtnEl.addEventListener('click', () => {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+
+    // 底部提示 / 誤刪復原條
+    toastEl = document.createElement('div');
+    toastEl.className = 'stp-toast';
+
+    // 彈窗容器
+    modalHostEl = document.createElement('div');
+    modalHostEl.id = 'stp-modal-host';
+
+    rootEl.appendChild(dockEl);
+    rootEl.appendChild(topBtnEl);
+    rootEl.appendChild(toastEl);
+    rootEl.appendChild(modalHostEl);
+    document.body.appendChild(rootEl);
+
+    // 綁定工具列事件
+    document.getElementById('stp-btn-undo').addEventListener('click', () => undo());
+    document.getElementById('stp-btn-redo').addEventListener('click', () => redo());
+    document.getElementById('stp-btn-route').addEventListener('click', () => {
+      const vm = state.vm;
+      const defaultDay = (vm && typeof vm.activeDayTab === 'number') ? vm.activeDayTab : 0;
+      openRouteMap(defaultDay);
+    });
+    document.getElementById('stp-btn-search').addEventListener('click', openSearchModal);
+    document.getElementById('stp-btn-calc').addEventListener('click', openCalcModal);
+    document.getElementById('stp-btn-copy').addEventListener('click', openCopyModal);
+  }
+
+  // ==========================================================================
+  // 5. 提示條與視窗開關管理（含底層鎖定防穿透）
+  // ==========================================================================
+  function showToast(message, options = {}) {
+    if (!toastEl) return;
+    if (state.toastTimer) clearTimeout(state.toastTimer);
+
+    const { duration = 2600, showUndoBtn = false } = options;
+    toastEl.innerHTML = `
+      <span>${esc(message)}</span>
+      ${showUndoBtn ? `<button type="button" class="stp-toast-undo" id="stp-toast-undo-btn">↩️ 立即復原</button>` : ''}
+    `;
+    if (showUndoBtn) {
+      const btn = document.getElementById('stp-toast-undo-btn');
+      if (btn) {
+        btn.addEventListener('click', () => {
+          toastEl.classList.remove('stp-show');
+          undo();
+        });
+      }
+    }
+    toastEl.classList.add('stp-show');
+    state.toastTimer = setTimeout(() => {
+      toastEl.classList.remove('stp-show');
+    }, duration);
+  }
+
+  function lockBackgroundScroll() {
+    if (state.activeModal) return; // 已經鎖定過
+    state.bodyPrevOverflow = document.body.style.overflow;
+    state.htmlPrevOverflow = document.documentElement.style.overflow;
+    document.body.style.overflow = 'hidden';
+    document.documentElement.style.overflow = 'hidden';
+  }
+
+  function unlockBackgroundScroll() {
+    document.body.style.overflow = state.bodyPrevOverflow || '';
+    document.documentElement.style.overflow = state.htmlPrevOverflow || '';
+  }
+
+  function closeModal() {
+    if (!state.activeModal) return;
+    state.activeModal = null;
+    if (modalHostEl) modalHostEl.innerHTML = '';
+    unlockBackgroundScroll();
+  }
+
+  function openSearchModal() {
+    if (!state.vm || !state.vm.tripData) return;
+    lockBackgroundScroll();
+    state.activeModal = 'search';
+    renderSearchModal();
+  }
+
+  function openCalcModal() {
+    if (!state.vm || !state.vm.tripData) return;
+    lockBackgroundScroll();
+    state.activeModal = 'calc';
+    // 預設自動偵測該趟旅程的目的地幣別
+    if (!state.calcAmount && state.vm.tripData.destination) {
+      const detected = detectCurrency(state.vm.tripData.destination);
+      if (detected && detected !== 'TWD') state.calcCurrency = detected;
+    }
+    renderCalcModal();
+  }
+
+  function openCopyModal() {
+    if (!state.vm || !state.vm.tripData) return;
+    lockBackgroundScroll();
+    state.activeModal = 'copy';
+    renderCopyModal();
+  }
+
+  function openTransitTicket(dayIdx, segIdx) {
+    if (!state.vm || !state.vm.tripData) return;
+    lockBackgroundScroll();
+    state.activeModal = 'ticket';
+    state.ticketDayIdx = dayIdx;
+    state.ticketSegIdx = segIdx;
+    renderTransitTicketModal();
+  }
+
+  function openRouteMap(dayIdx) {
+    if (!state.vm || !state.vm.tripData) return;
+    lockBackgroundScroll();
+    state.activeModal = 'route';
+    state.routeDayIdx = dayIdx || 0;
+    renderRouteMapModal();
+  }
+
+  function detectCurrency(dest) {
+    if (!dest) return 'JPY';
+    const d = String(dest).toUpperCase();
+    if (d.includes('日') || d.includes('東京') || d.includes('大阪') || d.includes('沖繩') || d.includes('北海道') || d.includes('京都') || d.includes('福岡') || d.includes('仙台') || d.includes('名古屋')) return 'JPY';
+    if (d.includes('韓') || d.includes('首爾') || d.includes('釜山') || d.includes('濟州')) return 'KRW';
+    if (d.includes('泰') || d.includes('曼谷') || d.includes('清邁')) return 'THB';
+    if (d.includes('美') || d.includes('紐約') || d.includes('洛杉磯')) return 'USD';
+    if (d.includes('歐') || d.includes('法') || d.includes('德') || d.includes('義') || d.includes('荷') || d.includes('瑞')) return 'EUR';
+    if (d.includes('英') || d.includes('倫敦')) return 'GBP';
+    if (d.includes('港') && !d.includes('連港')) return 'HKD';
+    if (d.includes('澳門')) return 'MOP';
+    if (d.includes('澳')) return 'AUD';
+    if (d.includes('中') || d.includes('北京') || d.includes('上海')) return 'CNY';
+    return 'JPY';
+  }
+
+  // ==========================================================================
+  // 6. 模組一 & 二：↩️ 上一步 / ↪️ 下一步 ＋ 🛡️ 誤刪即時急救條
+  // ==========================================================================
+  function countTripItems(td) {
+    if (!td || typeof td !== 'object') return 0;
+    let total = 0;
+    if (Array.isArray(td.itinerary)) {
+      td.itinerary.forEach(day => {
+        if (Array.isArray(day.items)) total += day.items.length;
+        if (Array.isArray(day.backups)) total += day.backups.length;
+      });
+    }
+    if (Array.isArray(td.flights)) total += td.flights.length;
+    if (Array.isArray(td.transports)) total += td.transports.length;
+    if (Array.isArray(td.accommodations)) total += td.accommodations.length;
+    if (Array.isArray(td.luggage)) {
+      td.luggage.forEach(cat => {
+        total += 1 + (Array.isArray(cat.items) ? cat.items.length : 0);
+      });
+    }
+    if (Array.isArray(td.shoppingList)) total += td.shoppingList.length;
+    if (Array.isArray(td.expenses)) total += td.expenses.length;
+    if (Array.isArray(td.memberList)) total += td.memberList.length;
+    if (td.marquee && Array.isArray(td.marquee.items)) total += td.marquee.items.length;
+    return total;
+  }
+
+  function resetHistory(tripData) {
+    const snap = cloneData(tripData);
+    if (!snap) return;
+    const str = JSON.stringify(snap);
+    state.history = [snap];
+    state.historyIndex = 0;
+    state.lastSnapshotStr = str;
+    state.lastItemCount = countTripItems(snap);
+    updateDockUI();
+  }
+
+  function recordSnapshotNow(tripData) {
+    if (state.isRestoring || !tripData) return;
+    const snap = cloneData(tripData);
+    if (!snap) return;
+    const str = JSON.stringify(snap);
+    if (str === state.lastSnapshotStr) return;
+
+    const prevCount = state.lastItemCount;
+    const newCount = countTripItems(snap);
+
+    // 若目前位於歷史中間，先丟棄未來的分支
+    if (state.historyIndex < state.history.length - 1) {
+      state.history = state.history.slice(0, state.historyIndex + 1);
+    }
+    state.history.push(snap);
+    if (state.history.length > MAX_HISTORY) {
+      state.history.shift();
+    }
+    state.historyIndex = state.history.length - 1;
+    state.lastSnapshotStr = str;
+    state.lastItemCount = newCount;
+    updateDockUI();
+
+    // 若偵測到項目總數減少，立刻顯示 6 秒誤刪急救條
+    if (prevCount !== null && newCount < prevCount) {
+      showToast('🗑️ 已移除項目，若是不小心誤刪可點右側救回', {
+        duration: 6000,
+        showUndoBtn: true
+      });
+    }
+  }
+
+  function scheduleSnapshot(tripData) {
+    if (state.isRestoring) return;
+    if (state.snapshotTimer) clearTimeout(state.snapshotTimer);
+    state.snapshotTimer = setTimeout(() => {
+      recordSnapshotNow(tripData);
+    }, 450);
+  }
+
+  function applyHistoryAt(targetIdx) {
+    const vm = state.vm;
+    if (!vm || targetIdx < 0 || targetIdx >= state.history.length) return;
+    const snap = cloneData(state.history[targetIdx]);
+    if (!snap) return;
+
+    state.isRestoring = true;
+    state.historyIndex = targetIdx;
+    state.lastSnapshotStr = JSON.stringify(snap);
+    state.lastItemCount = countTripItems(snap);
+
+    // 寫回 Vue 3 Proxy，會自動觸發主程式的雲端同步儲存
+    vm.tripData = snap;
+    updateDockUI();
+
+    setTimeout(() => {
+      state.isRestoring = false;
+    }, 300);
+  }
+
+  function undo() {
+    if (!state.vm || !state.vm.isEditor) return;
+    if (state.historyIndex <= 0) {
+      showToast('已經是最早的操作紀錄囉', { duration: 1800 });
+      return;
+    }
+    applyHistoryAt(state.historyIndex - 1);
+    showToast(`↩️ 已回復上一步（剩餘 ${state.historyIndex} 步可復原）`, { duration: 2200 });
+  }
+
+  function redo() {
+    if (!state.vm || !state.vm.isEditor) return;
+    if (state.historyIndex >= state.history.length - 1) {
+      showToast('已經是最新狀態囉', { duration: 1800 });
+      return;
+    }
+    applyHistoryAt(state.historyIndex + 1);
+    showToast('↪️ 已重做下一步', { duration: 2000 });
+  }
+
+  function updateDockUI() {
+    if (!dockEl || !state.vm) return;
+    const vm = state.vm;
+    const inTrip = vm.appState === 'TRIP';
+    dockEl.classList.toggle('stp-hidden', !inTrip);
+
+    const canEdit = inTrip && Boolean(vm.isEditor);
+    const undoBtn = document.getElementById('stp-btn-undo');
+    const redoBtn = document.getElementById('stp-btn-redo');
+    const sepEl = document.getElementById('stp-dock-sep');
+
+    if (undoBtn) {
+      undoBtn.style.display = canEdit ? 'inline-flex' : 'none';
+      undoBtn.disabled = state.historyIndex <= 0;
+    }
+    if (redoBtn) {
+      redoBtn.style.display = canEdit ? 'inline-flex' : 'none';
+      redoBtn.disabled = state.historyIndex >= state.history.length - 1;
+    }
+    if (sepEl) {
+      sepEl.style.display = canEdit ? 'inline-block' : 'none';
+    }
+
+    // 回頂部按鈕避開花費頁右下角新增鈕
+    if (topBtnEl) {
+      const needLift = inTrip && vm.isEditor && vm.currentView === '花費';
+      topBtnEl.classList.toggle('stp-lift', needLift);
+    }
+  }
+
+  // ==========================================================================
+  // 7. 模組三：🔍 全行程關鍵字即時搜尋（解除筆數限制＋分類篩選）
+  // ==========================================================================
+  function collectSearchEntries() {
+    const vm = state.vm;
+    const t = vm?.tripData;
+    if (!t) return [];
+    const entries = [];
+
+    // 每日行程 & 雨天備案
+    if (Array.isArray(t.itinerary)) {
+      t.itinerary.forEach((day, dIdx) => {
+        const dayTag = `Day ${dIdx + 1}`;
+        const dateShort = (day.dateStr || '').split(' ')[0];
+        (day.items || []).forEach((item, iIdx) => {
+          const time = item.startTime || '--:--';
+          const tr = day.transit && day.transit[iIdx];
+          const trText = tr && Array.isArray(tr.steps) ? tr.steps.map(s => s.text || '').join(' ') : '';
+          const parts = [
+            item.bookedInfo ? `✅ ${item.bookedInfo}` : '',
+            item.operatingHours ? `⏰ ${item.operatingHours}` : '',
+            item.memo ? stripUrls(item.memo) : '',
+            trText
+          ].filter(Boolean);
+          entries.push({
+            cat: 'itinerary',
+            catLabel: `📅 ${dayTag} ${dateShort}`,
+            badge: time,
+            title: item.activity || '未命名行程',
+            snippet: parts.join(' · '),
+            searchText: [dayTag, dateShort, item.activity, item.memo, item.bookedInfo, item.operatingHours, trText].join(' ').toLowerCase(),
+            jump: () => {
+              vm.currentView = '行程';
+              vm.activeDayTab = dIdx;
+            }
+          });
+        });
+
+        (day.backups || []).forEach(bk => {
+          entries.push({
+            cat: 'itinerary',
+            catLabel: `☔ ${dayTag} 備案`,
+            badge: bk.tag || '備案',
+            title: bk.title || '未命名候補點',
+            snippet: stripUrls(bk.memo || ''),
+            searchText: [dayTag, bk.tag, bk.title, bk.memo].join(' ').toLowerCase(),
+            jump: () => {
+              vm.currentView = '行程';
+              vm.activeDayTab = dIdx;
+              day.showBackups = true;
+            }
+          });
+        });
+      });
+    }
+
+    // 住宿
+    (t.accommodations || []).forEach(h => {
+      entries.push({
+        cat: 'accommodations',
+        catLabel: '🏨 住宿',
+        badge: h.dateRange || '飯店',
+        title: h.name || h.nameEn || '未填寫飯店',
+        snippet: [h.nameEn, h.roomType, h.address, h.phone, stripUrls(h.memo)].filter(Boolean).join(' · '),
+        searchText: [h.name, h.nameEn, h.roomType, h.address, h.phone, h.bookingRef, h.memo].join(' ').toLowerCase(),
+        jump: () => { vm.currentView = '住宿'; }
+      });
+    });
+
+    // 航班
+    (t.flights || []).forEach(f => {
+      const paxNames = (f.passengers || []).map(p => p.name || '').join(' ');
+      entries.push({
+        cat: 'flights',
+        catLabel: `✈️ 航班 · ${f.bound || '去程'}`,
+        badge: f.depDate || '--/--',
+        title: `${f.depCode || '---'} ➔ ${f.arrCode || '---'} ${f.airline || ''}`.trim(),
+        snippet: [f.bookingRef ? `代號 ${f.bookingRef}` : '', f.depLoc, f.arrLoc, paxNames].filter(Boolean).join(' · '),
+        searchText: [f.bound, f.depDate, f.airline, f.bookingRef, f.depCode, f.arrCode, f.depLoc, f.arrLoc, paxNames].join(' ').toLowerCase(),
+        jump: () => { vm.currentView = '航班'; }
+      });
+    });
+
+    // 交通
+    (t.transports || []).forEach(tr => {
+      entries.push({
+        cat: 'transports',
+        catLabel: tr.type || '🚅 交通',
+        badge: tr.dateRange || tr.depDate || '交通',
+        title: tr.name || tr.carModel || '未命名交通憑證',
+        snippet: [tr.rentalCompany, tr.bookingRef ? `代號 ${tr.bookingRef}` : '', tr.depLoc, tr.arrLoc, tr.branchName, stripUrls(tr.memo)].filter(Boolean).join(' · '),
+        searchText: [tr.type, tr.name, tr.rentalCompany, tr.bookingRef, tr.carModel, tr.depLoc, tr.arrLoc, tr.branchName, tr.depAddress, tr.memo].join(' ').toLowerCase(),
+        jump: () => { vm.currentView = '交通'; }
+      });
+    });
+
+    // 購物
+    (t.shoppingList || []).forEach(item => {
+      entries.push({
+        cat: 'shopping',
+        catLabel: `🛍️ 購物${item.forWho ? ' · ' + item.forWho : ''}`,
+        badge: item.isChecked ? '✅ 已購' : '🛒 待買',
+        title: item.name || '未命名商品',
+        snippet: [item.store ? `📍 ${item.store}` : '', stripUrls(item.memo)].filter(Boolean).join(' · '),
+        searchText: [item.name, item.store, item.forWho, item.memo].join(' ').toLowerCase(),
+        jump: () => { vm.currentView = '購物'; }
+      });
+    });
+
+    // 行李
+    (t.luggage || []).forEach(cat => {
+      (cat.items || []).forEach(i => {
+        entries.push({
+          cat: 'luggage',
+          catLabel: `🎒 行李 · ${cat.name || '分類'}`,
+          badge: i.isChecked ? '☑ 已收' : '☐ 未收',
+          title: i.name || '未命名物品',
+          snippet: '',
+          searchText: [cat.name, i.name].join(' ').toLowerCase(),
+          jump: () => { vm.currentView = '行李'; }
+        });
+      });
+    });
+
+    // 花費（僅編輯者或公開時納入搜尋）
+    if (vm.isEditor || t.expenseSettings?.isPublic) {
+      (t.expenses || []).forEach(exp => {
+        entries.push({
+          cat: 'expenses',
+          catLabel: `💸 花費 · ${exp.category || '其他'}`,
+          badge: exp.currency || 'TWD',
+          title: exp.name || '未命名花費',
+          snippet: stripUrls(exp.memo || ''),
+          searchText: [exp.category, exp.name, exp.memo].join(' ').toLowerCase(),
+          jump: () => { vm.currentView = '花費'; }
+        });
+      });
+    }
+
+    return entries;
+  }
+
+  function renderSearchModal() {
+    const allEntries = collectSearchEntries();
+    const cats = [
+      { key: 'ALL', label: '全部' },
+      { key: 'itinerary', label: '📅 行程' },
+      { key: 'accommodations', label: '🏨 住宿' },
+      { key: 'flights', label: '✈️ 航班' },
+      { key: 'transports', label: '🚅 交通' },
+      { key: 'shopping', label: '🛍️ 購物' },
+      { key: 'luggage', label: '🎒 行李' },
+      { key: 'expenses', label: '💸 花費' }
+    ];
+
+    modalHostEl.innerHTML = `
+      <div class="stp-backdrop" id="stp-backdrop">
+        <div class="stp-modal">
+          <div class="stp-modal-head" style="background:linear-gradient(135deg,#2563eb,#1d4ed8);">
+            <h3 class="stp-modal-title">🔍 全行程關鍵字搜尋</h3>
+            <button type="button" class="stp-close-btn" id="stp-modal-close">✕</button>
+          </div>
+          <div class="stp-modal-body">
+            <input type="text" id="stp-search-input" class="stp-search-input"
+                   placeholder="輸入景點、餐廳、飯店、藥妝、備忘錄關鍵字..."
+                   value="${esc(state.searchQuery)}" />
+            <div class="stp-filter-row" id="stp-search-cats">
+              ${cats.map(c => `
+                <button type="button" class="stp-pill ${state.searchCategory === c.key ? 'stp-active' : ''}" data-cat="${c.key}">
+                  ${c.label}
+                </button>
+              `).join('')}
+            </div>
+            <div id="stp-search-count" style="font-size:11.5px;font-weight:800;color:#64748b;margin-bottom:6px;"></div>
+            <div class="stp-search-list" id="stp-search-results"></div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const inputEl = document.getElementById('stp-search-input');
+    const resultsEl = document.getElementById('stp-search-results');
+    const countEl = document.getElementById('stp-search-count');
+    let currentFiltered = [];
+
+    function updateResults() {
+      const q = state.searchQuery.trim().toLowerCase();
+      currentFiltered = allEntries.filter(item => {
+        if (state.searchCategory !== 'ALL' && item.cat !== state.searchCategory) return false;
+        if (!q) return true;
+        return item.searchText.includes(q);
+      });
+
+      countEl.textContent = q
+        ? `找到 ${currentFiltered.length} 筆符合「${state.searchQuery.trim()}」的項目`
+        : `共收錄 ${currentFiltered.length} 筆完整行程與模組資料`;
+
+      if (currentFiltered.length === 0) {
+        resultsEl.innerHTML = `
+          <div style="text-align:center;padding:30px 14px;color:#94a3b8;font-weight:800;font-size:13px;">
+            找不到相關項目，試試換個關鍵字或切換分類！
+          </div>
+        `;
+        return;
+      }
+
+      resultsEl.innerHTML = currentFiltered.map((item, idx) => `
+        <div class="stp-search-item" data-idx="${idx}">
+          <div class="stp-search-meta">
+            <span>${esc(item.catLabel)}</span>
+            <span style="background:#f1f5f9;padding:1px 7px;border-radius:999px;color:#334155;">${esc(item.badge)}</span>
+          </div>
+          <div class="stp-search-title">${esc(item.title)}</div>
+          ${item.snippet ? `<div class="stp-search-snippet">${esc(item.snippet.slice(0, 120))}${item.snippet.length > 120 ? '…' : ''}</div>` : ''}
+        </div>
+      `).join('');
+    }
+
+    updateResults();
+    setTimeout(() => { try { inputEl.focus(); } catch (e) {} }, 60);
+
+    inputEl.addEventListener('input', (e) => {
+      state.searchQuery = e.target.value;
+      updateResults();
+    });
+
+    document.getElementById('stp-search-cats').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-cat]');
+      if (!btn) return;
+      state.searchCategory = btn.dataset.cat;
+      document.querySelectorAll('#stp-search-cats .stp-pill').forEach(p => {
+        p.classList.toggle('stp-active', p.dataset.cat === state.searchCategory);
+      });
+      updateResults();
+    });
+
+    resultsEl.addEventListener('click', (e) => {
+      const card = e.target.closest('[data-idx]');
+      if (!card) return;
+      const hit = currentFiltered[Number(card.dataset.idx)];
+      if (hit && typeof hit.jump === 'function') {
+        hit.jump();
+        closeModal();
+        showToast(`✅ 已跳轉至：${hit.title}`, { duration: 2200 });
+      }
+    });
+
+    document.getElementById('stp-backdrop').addEventListener('click', (e) => {
+      if (e.target.id === 'stp-backdrop') closeModal();
+    });
+    document.getElementById('stp-modal-close').addEventListener('click', closeModal);
+  }
+
+  // ==========================================================================
+  // 8. 模組四：💱 隨手匯率＆退稅計算機
+  // ==========================================================================
+  function renderCalcModal() {
+    const vm = state.vm;
+    const rates = vm?.availableRates || {
+      TWD: 1, JPY: 0.212, KRW: 0.0235, USD: 31.5, THB: 0.88,
+      EUR: 34.2, HKD: 4.02, MOP: 3.9, AUD: 20.5, GBP: 40.1, CNY: 4.35
+    };
+    const currencies = [
+      { code: 'JPY', label: '🇯🇵 JPY' },
+      { code: 'KRW', label: '🇰🇷 KRW' },
+      { code: 'USD', label: '🇺🇸 USD' },
+      { code: 'THB', label: '🇹🇭 THB' },
+      { code: 'EUR', label: '🇪🇺 EUR' },
+      { code: 'HKD', label: '🇭🇰 HKD' },
+      { code: 'GBP', label: '🇬🇧 GBP' },
+      { code: 'AUD', label: '🇦🇺 AUD' },
+      { code: 'CNY', label: '🇨🇳 CNY' }
+    ];
+    const taxModes = [
+      { key: 'none', label: '原價' },
+      { key: 'tax10', label: '免稅 -10%' },
+      { key: 'tax8', label: '免稅 -8%' },
+      { key: 'off10', label: '9折' },
+      { key: 'off20', label: '8折' }
+    ];
+    const quickAmounts = state.calcCurrency === 'KRW'
+      ? [1000, 5000, 10000, 30000, 50000]
+      : (state.calcCurrency === 'JPY'
+        ? [500, 1000, 3000, 5000, 10000]
+        : [10, 20, 50, 100, 500]);
+
+    modalHostEl.innerHTML = `
+      <div class="stp-backdrop" id="stp-backdrop">
+        <div class="stp-modal" style="max-width:460px;">
+          <div class="stp-modal-head" style="background:linear-gradient(135deg,#0f766e,#0d9488);">
+            <h3 class="stp-modal-title">💱 隨手匯率＆退稅計算機</h3>
+            <button type="button" class="stp-close-btn" id="stp-modal-close">✕</button>
+          </div>
+          <div class="stp-modal-body">
+            <!-- 幣別選擇 -->
+            <div class="stp-filter-row" id="stp-calc-currencies" style="padding-top:0;">
+              ${currencies.map(c => `
+                <button type="button" class="stp-pill ${state.calcCurrency === c.code ? 'stp-active' : ''}" data-curr="${c.code}">
+                  ${c.label}
+                </button>
+              `).join('')}
+            </div>
+
+            <!-- 換算結果看板 -->
+            <div class="stp-calc-display">
+              <div class="stp-calc-sub" id="stp-calc-rate-info"></div>
+              <div class="stp-calc-twd" id="stp-calc-twd">NT$ 0</div>
+              <div id="stp-calc-extra"></div>
+            </div>
+
+            <!-- 外幣金額輸入 -->
+            <div class="stp-calc-box">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                <span class="stp-calc-label" style="margin:0;">輸入外幣金額 (${esc(state.calcCurrency)})</span>
+                <button type="button" id="stp-calc-clear" style="border:none;background:#fee2e2;color:#b91c1c;border-radius:8px;padding:2px 9px;font-size:11px;font-weight:800;cursor:pointer;">清除</button>
+              </div>
+              <input type="number" inputmode="decimal" id="stp-calc-input" class="stp-calc-input"
+                     placeholder="例如 3980" value="${esc(state.calcAmount)}" />
+              <div class="stp-quick-grid" id="stp-calc-quick">
+                ${quickAmounts.map(n => `<button type="button" class="stp-quick-btn" data-add="${n}">+${n.toLocaleString()}</button>`).join('')}
+              </div>
+            </div>
+
+            <!-- 退稅 / 折扣選擇 -->
+            <div class="stp-calc-box">
+              <span class="stp-calc-label">🏷️ 退稅 / 折扣試算</span>
+              <div class="stp-filter-row" id="stp-calc-tax" style="padding:0;">
+                ${taxModes.map(m => `
+                  <button type="button" class="stp-pill ${state.calcTaxMode === m.key ? 'stp-active' : ''}" data-tax="${m.key}">
+                    ${m.label}
+                  </button>
+                `).join('')}
+              </div>
+            </div>
+
+            <!-- 多人均分 -->
+            <div class="stp-calc-box" style="margin-bottom:0;display:flex;align-items:center;justify-content:space-between;gap:10px;">
+              <span class="stp-calc-label" style="margin:0;">👥 分攤人數</span>
+              <div style="display:flex;align-items:center;gap:8px;">
+                <button type="button" id="stp-split-minus" class="stp-quick-btn" style="width:32px;height:32px;padding:0;font-size:16px;">−</button>
+                <span id="stp-split-val" style="font-size:15px;font-weight:900;min-width:44px;text-align:center;color:#0f172a;">${state.calcSplit} 人</span>
+                <button type="button" id="stp-split-plus" class="stp-quick-btn" style="width:32px;height:32px;padding:0;font-size:16px;">＋</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const inputEl = document.getElementById('stp-calc-input');
+    const rateInfoEl = document.getElementById('stp-calc-rate-info');
+    const twdEl = document.getElementById('stp-calc-twd');
+    const extraEl = document.getElementById('stp-calc-extra');
+    const splitValEl = document.getElementById('stp-split-val');
+
+    function recalc() {
+      const rate = Number(rates[state.calcCurrency]) || 1;
+      const raw = parseFloat(state.calcAmount) || 0;
+      let adjustedForeign = raw;
+      if (state.calcTaxMode === 'tax10') adjustedForeign = raw / 1.1;
+      else if (state.calcTaxMode === 'tax8') adjustedForeign = raw / 1.08;
+      else if (state.calcTaxMode === 'off10') adjustedForeign = raw * 0.9;
+      else if (state.calcTaxMode === 'off20') adjustedForeign = raw * 0.8;
+
+      const totalTWD = Math.round(adjustedForeign * rate);
+      const perPersonTWD = Math.round(totalTWD / Math.max(1, state.calcSplit));
+
+      rateInfoEl.textContent = `即時參考匯率：1 ${state.calcCurrency} ≈ NT$ ${rate}`;
+      twdEl.textContent = `NT$ ${totalTWD.toLocaleString('zh-TW')}`;
+      splitValEl.textContent = `${state.calcSplit} 人`;
+
       const extras = [];
       if (state.calcTaxMode !== 'none' && raw > 0) {
         const savedTWD = Math.round((raw - adjustedForeign) * rate);
@@ -851,11 +2101,195 @@
       extraEl.innerHTML = extras.map(line => `<div class="stp-calc-extra-line">${esc(line)}</div>`).join('');
     }
 
-    // 綁定幣別切換
-// ... existing code ...
-  // --------------------------------------------------------------------------
-  // 模組五（方案 A）：🚆 日系乘換案內風「點對點轉乘導航票卡」
-  // --------------------------------------------------------------------------
+    recalc();
+
+    inputEl.addEventListener('input', (e) => {
+      state.calcAmount = e.target.value;
+      recalc();
+    });
+    document.getElementById('stp-calc-clear').addEventListener('click', () => {
+      state.calcAmount = '';
+      inputEl.value = '';
+      recalc();
+      inputEl.focus();
+    });
+    document.getElementById('stp-calc-quick').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-add]');
+      if (!btn) return;
+      const nextVal = (parseFloat(state.calcAmount) || 0) + Number(btn.dataset.add);
+      state.calcAmount = String(nextVal);
+      inputEl.value = state.calcAmount;
+      recalc();
+    });
+    document.getElementById('stp-calc-currencies').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-curr]');
+      if (!btn) return;
+      state.calcCurrency = btn.dataset.curr;
+      renderCalcModal();
+    });
+    document.getElementById('stp-calc-tax').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-tax]');
+      if (!btn) return;
+      state.calcTaxMode = btn.dataset.tax;
+      document.querySelectorAll('#stp-calc-tax .stp-pill').forEach(p => {
+        p.classList.toggle('stp-active', p.dataset.tax === state.calcTaxMode);
+      });
+      recalc();
+    });
+    document.getElementById('stp-split-minus').addEventListener('click', () => {
+      if (state.calcSplit > 1) { state.calcSplit -= 1; recalc(); }
+    });
+    document.getElementById('stp-split-plus').addEventListener('click', () => {
+      if (state.calcSplit < 20) { state.calcSplit += 1; recalc(); }
+    });
+    document.getElementById('stp-backdrop').addEventListener('click', (e) => {
+      if (e.target.id === 'stp-backdrop') closeModal();
+    });
+    document.getElementById('stp-modal-close').addEventListener('click', closeModal);
+  }
+
+  // ==========================================================================
+  // 9. 模組五：📋 重要資訊一鍵速抄卡（強化自動去重，重複住宿只留一筆）
+  // ==========================================================================
+  function createUniqueCollector() {
+    const seen = new Set();
+    const list = [];
+    const normalizeKey = (val) => String(val || '')
+      .replace(/[\s\u00A0\u200B-\u200D\uFEFF\-‐‑‒–—()（）]/g, '')
+      .toLowerCase();
+
+    return {
+      add(label, value, keyScope = '') {
+        const cleanVal = String(value || '').trim();
+        if (!cleanVal) return;
+        const norm = `${keyScope}::${normalizeKey(cleanVal)}`;
+        if (seen.has(norm)) return;
+        seen.add(norm);
+        list.push({ label, value: cleanVal });
+      },
+      items: list
+    };
+  }
+
+  function renderCopyModal() {
+    const t = state.vm?.tripData;
+    if (!t) return;
+
+    const hotelCol = createUniqueCollector();
+    const flightCol = createUniqueCollector();
+    const transCol = createUniqueCollector();
+    const entryCol = createUniqueCollector();
+
+    // 1. 飯店名稱、地址、電話、訂房代號（嚴格去重）
+    (t.accommodations || []).forEach(h => {
+      const title = (h.name || h.nameEn || '飯店').trim();
+      if (h.nameEn) hotelCol.add(`${title} · 英文飯店名`, h.nameEn, 'hotel-en');
+      if (h.address) hotelCol.add(`${title} · 地址`, h.address, 'hotel-addr');
+      if (h.phone) hotelCol.add(`${title} · 電話`, h.phone, 'hotel-tel');
+      if (h.bookingRef) hotelCol.add(`${title} · 訂房代號`, h.bookingRef, 'hotel-ref');
+    });
+
+    // 2. 航班代號與單號（去重）
+    (t.flights || []).forEach(f => {
+      const title = `${f.bound || '航班'} ${f.depCode || ''}➔${f.arrCode || ''}`.trim();
+      if (f.bookingRef) flightCol.add(`${title} · 訂位代號 / 班號`, f.bookingRef, 'flight-ref');
+      if (state.vm.isOwner && f.orderNo) flightCol.add(`${title} · 訂單編號`, f.orderNo, 'flight-order');
+    });
+
+    // 3. 交通票券與租車（去重）
+    (t.transports || []).forEach(tr => {
+      const title = (tr.name || tr.branchName || tr.type || '交通').trim();
+      if (tr.bookingRef) transCol.add(`${title} · 確認 / 訂位碼`, tr.bookingRef, 'trans-ref');
+      if (tr.depAddress) transCol.add(`${title} · 營業所地址`, tr.depAddress, 'trans-addr');
+      if (tr.depPhone) transCol.add(`${title} · 營業所電話`, tr.depPhone, 'trans-tel');
+    });
+
+    // 4. 入境卡小抄
+    const em = t.emergencyInfo || {};
+    if (em.flightNo) entryCol.add('入境卡 · 抵達航班', em.flightNo, 'em-flight');
+    if (em.hotelName) entryCol.add('入境卡 · 第一晚飯店名稱', em.hotelName, 'em-hname');
+    if (em.hotelAddress) entryCol.add('入境卡 · 第一晚飯店地址', em.hotelAddress, 'em-haddr');
+    if (em.hotelPhone) entryCol.add('入境卡 · 第一晚飯店電話', em.hotelPhone, 'em-htel');
+    if (em.insuranceInfo) entryCol.add('緊急 · 旅平險與救援專線', em.insuranceInfo, 'em-ins');
+
+    const sections = [
+      { title: '🏨 飯店名稱、地址與電話', items: hotelCol.items },
+      { title: '✈️ 航班訂位代號', items: flightCol.items },
+      { title: '🚅 交通票券與租車資訊', items: transCol.items },
+      { title: '🛂 入境卡與緊急資訊', items: entryCol.items }
+    ].filter(s => s.items.length > 0);
+
+    const flatItems = [];
+    const bodyHtml = sections.length === 0
+      ? `<div style="text-align:center;padding:34px 14px;color:#94a3b8;font-weight:800;font-size:13px;">尚未填寫飯店地址、電話或訂位代號喔！</div>`
+      : sections.map(sec => `
+          <div class="stp-copy-section">
+            <h4 class="stp-copy-sec-title">${sec.title}</h4>
+            ${sec.items.map(it => {
+              const id = flatItems.length;
+              flatItems.push(it);
+              return `
+                <div class="stp-copy-card">
+                  <div class="stp-copy-info">
+                    <div class="stp-copy-lbl">${esc(it.label)}</div>
+                    <div class="stp-copy-val">${esc(it.value)}</div>
+                  </div>
+                  <button type="button" class="stp-copy-btn" data-copy-idx="${id}">📋 複製</button>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        `).join('');
+
+    modalHostEl.innerHTML = `
+      <div class="stp-backdrop" id="stp-backdrop">
+        <div class="stp-modal">
+          <div class="stp-modal-head" style="background:linear-gradient(135deg,#059669,#047857);">
+            <h3 class="stp-modal-title">📋 重要資訊一鍵速抄卡</h3>
+            <button type="button" class="stp-close-btn" id="stp-modal-close">✕</button>
+          </div>
+          <div class="stp-modal-body" id="stp-copy-body">
+            <div style="font-size:11.5px;font-weight:700;color:#64748b;margin-bottom:12px;">
+              叫計程車、查 Uber、填入境卡或報到時，點一下即可直接複製文字（已自動合併重複項目）！
+            </div>
+            ${bodyHtml}
+          </div>
+        </div>
+      </div>
+    `;
+
+    document.getElementById('stp-copy-body').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-copy-idx]');
+      if (!btn) return;
+      const item = flatItems[Number(btn.dataset.copyIdx)];
+      if (!item) return;
+      copyToClipboardText(item.value).then(ok => {
+        if (ok) {
+          const prev = btn.textContent;
+          btn.textContent = '✅ 已複製';
+          btn.style.background = '#dcfce7';
+          btn.style.color = '#15803d';
+          btn.style.borderColor = '#86efac';
+          showToast(`✅ 已複製：${item.label}`, { duration: 1800 });
+          setTimeout(() => {
+            btn.textContent = prev;
+            btn.style.background = '';
+            btn.style.color = '';
+            btn.style.borderColor = '';
+          }, 1500);
+        }
+      });
+    });
+
+    document.getElementById('stp-backdrop').addEventListener('click', (e) => {
+      if (e.target.id === 'stp-backdrop') closeModal();
+    });
+    document.getElementById('stp-modal-close').addEventListener('click', closeModal);
+  }
+
+  // ==========================================================================
+  // 10. 模組七（方案 A）：🚆 日系乘換案內風「點對點轉乘導航票卡」
+  // ==========================================================================
   function renderTransitTicketModal() {
     const vm = state.vm;
     const itinerary = vm.tripData?.itinerary || [];
@@ -918,7 +2352,6 @@
 
           <div class="stp-modal-body">
             <div class="stp-ticket-card">
-              <!-- 上半票券：出發 ➔ 抵達軌跡看板 -->
               <div class="stp-ticket-route">
                 <div class="stp-ticket-end">
                   <div class="stp-ticket-dot" style="background:${theme.accent};color:${theme.accent};"></div>
@@ -947,10 +2380,8 @@
                 </div>
               </div>
 
-              <!-- 票券打孔虛線 -->
               <div class="stp-ticket-perf"></div>
 
-              <!-- 下半票券：轉乘步驟與導航按鈕 -->
               <div class="stp-ticket-steps">
                 ${stepsHtml}
 
@@ -966,7 +2397,6 @@
             </div>
           </div>
 
-          <!-- 底部前後段切換列 -->
           <div class="stp-ticket-nav">
             <button type="button" id="stp-seg-prev" class="stp-nav-btn" ${segIdx <= 0 ? 'disabled' : ''}>◀ 上一段</button>
             <span style="font-size:12px;font-weight:900;color:#475569;white-space:nowrap;">第 ${segIdx + 1} / ${totalSegs} 段</span>
@@ -991,9 +2421,9 @@
     });
   }
 
-  // --------------------------------------------------------------------------
-  // 模組六（方案 B）：🗺️ 整日電車路線動線總覽圖（手機寬度最佳化）
-  // --------------------------------------------------------------------------
+  // ==========================================================================
+  // 11. 模組七（方案 B）：🗺️ 整日電車路線動線總覽圖（手機寬度最佳化）
+  // ==========================================================================
   function renderRouteMapModal() {
     const vm = state.vm;
     const itinerary = vm.tripData?.itinerary || [];
@@ -1009,7 +2439,6 @@
     const transits = Array.isArray(day.transit) ? day.transit : [];
     const dayColor = day.themeColor || vm.tripData?.themeColor || '#2563eb';
 
-    // 計算當日移動體力統計
     let totalMin = 0;
     let walkMin = 0;
     let rideMin = 0;
@@ -1024,7 +2453,6 @@
     const walkPct = totalMin > 0 ? Math.round((walkMin / totalMin) * 100) : 0;
     const ridePct = totalMin > 0 ? 100 - walkPct : 0;
 
-    // 組合車站與交通段路線圖
     let timelineHtml = '';
     if (items.length === 0) {
       timelineHtml = `
@@ -1061,7 +2489,6 @@
           const theme = getTransitTheme(tr.method, tr.customMethod);
           const dirUrl = buildMapsDirUrl(item, items[i + 1], tr.method, vm.tripData?.destination);
           const steps = Array.isArray(tr.steps) ? tr.steps.filter(s => s && s.text) : [];
-          // 每個轉乘步驟明確獨立換行，不黏在一起
           const stepsHtml = steps.length > 0
             ? `<div class="stp-seg-steps-list">
                 ${steps.map(s => `
@@ -1118,7 +2545,6 @@
           </div>
 
           <div class="stp-modal-body" id="stp-route-body">
-            <!-- 天數快速切換列 -->
             <div class="stp-filter-row" id="stp-route-days" style="padding-top:0;margin-bottom:10px;">
               ${itinerary.map((d, idx) => `
                 <button type="button" class="stp-pill ${idx === dayIdx ? 'stp-active' : ''}" data-day="${idx}"
@@ -1128,7 +2554,6 @@
               `).join('')}
             </div>
 
-            <!-- 移動體力儀表板（手機寬度強制單行不跨行） -->
             <div class="stp-route-dash">
               <div class="stp-dash-grid">
                 <div class="stp-dash-cell">
@@ -1157,7 +2582,6 @@
               ` : ''}
             </div>
 
-            <!-- 垂直地鐵路線圖 -->
             <div id="stp-route-timeline">
               ${timelineHtml}
             </div>
@@ -1171,14 +2595,12 @@
     });
     document.getElementById('stp-modal-close').addEventListener('click', closeModal);
 
-    // 切換天數
     document.getElementById('stp-route-days').addEventListener('click', (e) => {
       const btn = e.target.closest('[data-day]');
       if (!btn) return;
       openRouteMap(Number(btn.dataset.day));
     });
 
-    // 點擊任一段交通卡 -> 進入方案 A 轉乘票卡
     document.getElementById('stp-route-timeline').addEventListener('click', (e) => {
       if (e.target.closest('[data-stop-card]')) return;
       const segEl = e.target.closest('[data-open-seg]');
@@ -1186,17 +2608,16 @@
       openTransitTicket(dayIdx, Number(segEl.dataset.openSeg));
     });
 
-    // 將目前選中的 Day 標籤平滑捲至可視區
     const activePill = document.querySelector('#stp-route-days .stp-pill.stp-active');
     if (activePill && activePill.scrollIntoView) {
       activePill.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
     }
   }
 
-  // --------------------------------------------------------------------------
-  // 模組七：📄 飛航離線手冊 (PDF) 美學重排引擎
+  // ==========================================================================
+  // 12. 模組八：📄 飛航離線手冊 (PDF) 美學重排引擎
   // 特色：徹底隱藏所有網址、省略空欄位、清楚分行分層，電腦/平板/手機/A4 列印全自適應
-  // --------------------------------------------------------------------------
+  // ==========================================================================
   function generateEnhancedOfflinePdf() {
     const vm = state.vm;
     if (!vm || !vm.tripData) return;
@@ -1328,7 +2749,7 @@
       bodyHtml += `<section class="section"><h2 class="sec-title">✈️ 航班資訊</h2>${cards}</section>`;
     }
 
-    // 3. 入境卡小抄 & 緊急資訊（省略未填寫欄位）
+    // 3. 入境卡小抄 & 緊急資訊
     if (sec.emergency && t.emergencyInfo) {
       const em = t.emergencyInfo;
       const entryFields = [];
@@ -1364,7 +2785,7 @@
       }
     }
 
-    // 4. 住宿資訊（省略空白欄位、設施標籤化、濾除備註網址）
+    // 4. 住宿資訊
     if (sec.accommodations && Array.isArray(t.accommodations) && t.accommodations.length > 0) {
       const hotelCards = t.accommodations.map(h => {
         const am = h.amenities || {};
@@ -1418,7 +2839,7 @@
       bodyHtml += `<section class="section"><h2 class="sec-title">🏨 飯店與住宿</h2>${hotelCards}</section>`;
     }
 
-    // 5. 交通票券與租車（省略空白欄位與網址）
+    // 5. 交通票券與租車
     if (sec.transports && Array.isArray(t.transports) && t.transports.length > 0) {
       const transCards = t.transports.map(tr => {
         const imgHtml = includeVouchers && Array.isArray(tr.images) && tr.images.length > 0
@@ -1503,7 +2924,7 @@
       bodyHtml += `<section class="section"><h2 class="sec-title">🚅 交通票券與租車</h2>${transCards}</section>`;
     }
 
-    // 6. 每日詳細行程（重點精修排版：清楚分行、逐條步驟、備案零網址）
+    // 6. 每日詳細行程
     if (sec.itinerary && Array.isArray(t.itinerary) && t.itinerary.length > 0) {
       const daysHtml = t.itinerary.map((day, dIdx) => {
         const dayColor = day.themeColor || themeColor;
@@ -1591,7 +3012,6 @@
               `;
             }).join('');
 
-        // 雨天備案：第一行標籤＋名稱，第二行縮排備註（徹底過濾所有網址！）
         const backupsList = Array.isArray(day.backups) ? day.backups.filter(bk => bk && (bk.title || bk.memo)) : [];
         const backupsHtml = backupsList.length > 0
           ? `<div class="backup-box avoid-break">
@@ -1647,7 +3067,7 @@
       if (lugHtml) bodyHtml += `<section class="section"><h2 class="sec-title">🎒 行李打包清單</h2>${lugHtml}</section>`;
     }
 
-    // 8. 購物清單（隱藏網址、清楚分行）
+    // 8. 購物清單
     if (sec.shopping && Array.isArray(t.shoppingList) && t.shoppingList.length > 0) {
       const shopRows = t.shoppingList.map(item => {
         const twdVal = typeof vm.calculateShoppingItemTWD === 'function' ? vm.calculateShoppingItemTWD(item) : 0;
@@ -1678,7 +3098,7 @@
       bodyHtml += `<section class="section"><h2 class="sec-title">🛍️ 必買伴手禮 ＆ 代購清單</h2>${shopRows}</section>`;
     }
 
-    // 9. 花費預算明細（卡片＋列表自適應，手機絕不擠成直排字）
+    // 9. 花費預算明細
     if (sec.expenses && Array.isArray(t.expenses) && t.expenses.length > 0) {
       const expCards = t.expenses.map(exp => {
         const twdVal = typeof vm.calculateExpenseItemTotalTWD === 'function' ? vm.calculateExpenseItemTotalTWD(exp) : 0;
@@ -1721,7 +3141,7 @@
       `;
     }
 
-    // 10. 常用會話小抄（雙語卡片化，手機與列印都清晰）
+    // 10. 常用會話小抄
     if (sec.phrases) {
       const langCode = vm.phraseLang || 'ja-JP';
       const langObj = vm.currentLangObj || { flag: '🇯🇵', name: '日語' };
@@ -1782,8 +3202,6 @@
       print-color-adjust: exact;
     }
     .nowrap { white-space: nowrap; }
-
-    /* 頂部操作列（手機自適應不擠壓） */
     .toolbar {
       position: sticky;
       top: 0;
@@ -1802,17 +3220,8 @@
     .toolbar-btns { display: flex; gap: 8px; }
     .btn-print { background: #0284c7; color: #fff; border: 0; padding: 8px 14px; border-radius: 10px; font-weight: 800; font-size: 13px; cursor: pointer; white-space: nowrap; }
     .btn-close { background: #334155; color: #fff; border: 0; padding: 8px 12px; border-radius: 10px; font-weight: 700; font-size: 13px; cursor: pointer; white-space: nowrap; }
-
     .page-wrap { max-width: 820px; margin: 14px auto 40px; padding: 0 12px; }
-
-    /* 封面卡 */
-    .cover-card {
-      background: linear-gradient(135deg, ${esc(themeColor)}, #1e293b);
-      color: #fff;
-      border-radius: 18px;
-      padding: 20px 22px;
-      margin-bottom: 20px;
-    }
+    .cover-card { background: linear-gradient(135deg, ${esc(themeColor)}, #1e293b); color: #fff; border-radius: 18px; padding: 20px 22px; margin-bottom: 20px; }
     .cover-badge { display: inline-block; background: rgba(255,255,255,0.2); padding: 3px 10px; border-radius: 999px; font-size: 11px; font-weight: 800; margin-bottom: 8px; }
     .cover-title { margin: 0 0 10px; font-size: 24px; font-weight: 900; line-height: 1.25; word-break: break-word; }
     .cover-meta { display: flex; flex-direction: column; gap: 4px; font-size: 13px; font-weight: 700; opacity: 0.96; }
@@ -1821,26 +3230,9 @@
     .cover-sub-lbl { font-size: 10.5px; font-weight: 800; opacity: 0.85; margin-bottom: 6px; }
     .cover-chip { background: rgba(255,255,255,0.18); color: #fff; border: 1px solid rgba(255,255,255,0.26); border-radius: 999px; padding: 2px 9px; font-size: 11.5px; font-weight: 700; white-space: nowrap; }
     .cover-foot { margin-top: 12px; font-size: 10.5px; opacity: 0.78; }
-
-    /* 區塊與卡片 */
     .section { margin-bottom: 24px; }
-    .sec-title {
-      font-size: 17px;
-      font-weight: 900;
-      color: #0f172a;
-      border-bottom: 2.5px solid ${esc(themeColor)};
-      padding-bottom: 6px;
-      margin: 0 0 12px;
-      break-after: avoid;
-      page-break-after: avoid;
-    }
-    .card {
-      background: #fff;
-      border: 1px solid #e2e8f0;
-      border-radius: 14px;
-      padding: 13px 15px;
-      margin-bottom: 10px;
-    }
+    .sec-title { font-size: 17px; font-weight: 900; color: #0f172a; border-bottom: 2.5px solid ${esc(themeColor)}; padding-bottom: 6px; margin: 0 0 12px; break-after: avoid; page-break-after: avoid; }
+    .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 13px 15px; margin-bottom: 10px; }
     .avoid-break { break-inside: avoid; page-break-inside: avoid; }
     .card-head-stack { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
     .card-head-main { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; font-size: 14px; }
@@ -1852,8 +3244,6 @@
     .chip-soft { background: #f8fafc; border-color: #e2e8f0; color: #334155; }
     .chip-indigo { background: #eef2ff; color: #3730a3; border-color: #c7d2fe; }
     .chip-teal { background: #f0fdfa; color: #115e59; border-color: #99f6e4; }
-
-    /* 航班卡 */
     .flight-route { display: flex; align-items: center; justify-content: space-between; gap: 8px; text-align: center; padding: 12px 10px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; }
     .flight-end { flex: 1; min-width: 0; }
     .flight-mid { flex: 0.9; min-width: 72px; display: flex; flex-direction: column; align-items: center; gap: 3px; }
@@ -1864,13 +3254,10 @@
     .flight-line { display: flex; align-items: center; width: 100%; gap: 4px; }
     .flight-dash { flex: 1; border-top: 1.5px dashed #94a3b8; }
     .flight-plane { font-size: 14px; }
-
     .pax-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
     .pax-item { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 7px 10px; display: flex; flex-direction: column; gap: 4px; }
     .pax-name { font-size: 12.5px; font-weight: 800; color: #0f172a; }
     .pax-detail { display: flex; flex-wrap: wrap; gap: 5px; }
-
-    /* 通用資訊格與備註 */
     .info-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px 14px; }
     .kv-cell { min-width: 0; }
     .span-2 { grid-column: span 2; }
@@ -1881,68 +3268,28 @@
     .memo-box { background: #f8fafc; border-left: 3px solid #94a3b8; padding: 6px 9px; border-radius: 0 8px 8px 0; font-size: 12px; color: #334155; font-weight: 600; margin-top: 3px; }
     .sub-block { margin-top: 11px; padding-top: 9px; border-top: 1px dashed #e2e8f0; }
     .sub-label { font-size: 11.5px; font-weight: 800; color: #334155; margin-bottom: 7px; }
-
-    /* 圖片與憑證 */
     .qr-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
     .qr-img { width: 100%; max-height: 250px; object-fit: contain; border: 1px solid #e2e8f0; border-radius: 10px; background: #fff; padding: 4px; }
     .img-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
     .voucher-img { width: 100%; max-height: 220px; object-fit: contain; border: 1px solid #e2e8f0; border-radius: 8px; background: #f8fafc; }
-
-    /* 飯店卡 */
     .hotel-top { display: flex; gap: 12px; align-items: flex-start; }
     .hotel-head-info { flex: 1; min-width: 0; }
     .hotel-name { font-size: 16px; font-weight: 900; color: #0f172a; line-height: 1.3; }
     .hotel-en { font-size: 12px; font-weight: 700; color: #475569; margin-top: 2px; word-break: break-word; }
     .hotel-thumb { width: 88px; height: 68px; object-fit: cover; border-radius: 10px; border: 1px solid #e2e8f0; flex-shrink: 0; }
-
-    /* 本日行程（核心精緻排版） */
     .day-block { margin-bottom: 22px; }
-    .day-header {
-      background: #fff;
-      border: 1px solid #e2e8f0;
-      border-left: 5px solid ${esc(themeColor)};
-      border-radius: 12px;
-      padding: 9px 13px;
-      margin-bottom: 9px;
-      display: flex;
-      align-items: baseline;
-      flex-wrap: wrap;
-      gap: 8px;
-      break-after: avoid;
-      page-break-after: avoid;
-    }
+    .day-header { background: #fff; border: 1px solid #e2e8f0; border-left: 5px solid ${esc(themeColor)}; border-radius: 12px; padding: 9px 13px; margin-bottom: 9px; display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; break-after: avoid; page-break-after: avoid; }
     .day-num { font-size: 16px; font-weight: 900; white-space: nowrap; }
     .day-date { font-size: 13px; font-weight: 700; color: #475569; white-space: nowrap; }
-
     .summary-bar { background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 11px; padding: 8px 11px; margin-bottom: 10px; }
     .summary-lbl { font-size: 11px; font-weight: 900; color: #1d4ed8; margin-bottom: 5px; }
     .summary-flow { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
     .summary-node { background: #ffffff; border: 1px solid #bfdbfe; color: #1e3a8a; border-radius: 999px; padding: 2px 9px; font-size: 11.5px; font-weight: 800; }
     .summary-arrow { color: #60a5fa; font-size: 11px; font-weight: 900; }
-
-    .spot-card {
-      background: #fff;
-      border: 1px solid #e2e8f0;
-      border-radius: 13px;
-      padding: 11px 13px;
-      display: flex;
-      gap: 11px;
-      align-items: flex-start;
-    }
+    .spot-card { background: #fff; border: 1px solid #e2e8f0; border-radius: 13px; padding: 11px 13px; display: flex; gap: 11px; align-items: flex-start; }
     .spot-main { flex: 1; min-width: 0; }
     .spot-top-row { display: flex; align-items: center; gap: 7px; margin-bottom: 4px; }
-    .spot-num {
-      width: 22px;
-      height: 22px;
-      border-radius: 999px;
-      color: #fff;
-      font-size: 11.5px;
-      font-weight: 900;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      flex-shrink: 0;
-    }
+    .spot-num { width: 22px; height: 22px; border-radius: 999px; color: #fff; font-size: 11.5px; font-weight: 900; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
     .spot-time { font-size: 12.5px; font-weight: 900; white-space: nowrap; font-variant-numeric: tabular-nums; }
     .spot-title { font-size: 15px; font-weight: 900; color: #0f172a; line-height: 1.35; word-break: break-word; }
     .spot-title.important { color: #dc2626; }
@@ -1953,8 +3300,6 @@
     .pill-pink { background: #fdf2f8; color: #be185d; border-color: #fbcfe8; }
     .spot-memo { margin-top: 7px; background: #f8fafc; border-left: 3px solid #cbd5e1; padding: 6px 9px; font-size: 12px; color: #334155; font-weight: 600; border-radius: 0 8px 8px 0; line-height: 1.5; word-break: break-word; }
     .spot-thumb { width: 72px; height: 72px; object-fit: cover; border-radius: 10px; border: 1px solid #e2e8f0; flex-shrink: 0; }
-
-    /* 點對點交通與逐行步驟 */
     .transit-wrap { display: flex; align-items: stretch; gap: 10px; padding: 6px 0 6px 10px; }
     .transit-rail { width: 3px; border-radius: 999px; flex-shrink: 0; opacity: 0.7; }
     .transit-content { flex: 1; min-width: 0; }
@@ -1962,8 +3307,6 @@
     .transit-dur { background: rgba(255,255,255,0.85); padding: 0 6px; border-radius: 999px; font-size: 11px; }
     .transit-steps { margin-top: 5px; display: flex; flex-direction: column; gap: 3px; padding-left: 4px; }
     .transit-step-row { display: flex; align-items: flex-start; gap: 5px; font-size: 11.5px; font-weight: 600; color: #334155; line-height: 1.45; }
-
-    /* 雨天備案（零網址、明確分行） */
     .backup-box { margin-top: 10px; background: #fffbeb; border: 1px dashed #f59e0b; border-radius: 12px; padding: 10px 12px; }
     .backup-title { font-size: 12px; font-weight: 900; color: #92400e; margin-bottom: 7px; }
     .backup-list { display: flex; flex-direction: column; gap: 7px; }
@@ -1972,8 +3315,6 @@
     .backup-tag { background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; border-radius: 999px; padding: 1px 7px; font-size: 10.5px; font-weight: 800; white-space: nowrap; }
     .backup-name { font-size: 13px; font-weight: 900; color: #78350f; }
     .backup-memo { margin-top: 4px; padding-left: 4px; font-size: 12px; font-weight: 600; color: #78350f; line-height: 1.45; word-break: break-word; }
-
-    /* 行李 / 購物 / 花費 / 會話 */
     .check-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 10px; font-size: 12.5px; font-weight: 700; }
     .check-item { word-break: break-word; }
     .shop-card { display: flex; gap: 11px; align-items: flex-start; }
@@ -1982,7 +3323,6 @@
     .shop-name { font-size: 14px; font-weight: 900; color: #0f172a; }
     .shop-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 5px; font-size: 12px; font-weight: 700; color: #475569; }
     .shop-meta-item { white-space: nowrap; }
-
     .exp-total-bar { background: #0f172a; color: #fff; border-radius: 12px; padding: 11px 15px; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; font-size: 13px; font-weight: 800; }
     .exp-total-bar strong { font-size: 18px; color: #fde047; white-space: nowrap; }
     .exp-list { display: flex; flex-direction: column; gap: 8px; }
@@ -1994,7 +3334,6 @@
     .exp-right { text-align: right; flex-shrink: 0; }
     .exp-twd { font-size: 14.5px; font-weight: 900; color: #0f172a; white-space: nowrap; }
     .exp-foreign { font-size: 11px; font-weight: 700; color: #64748b; white-space: nowrap; margin-top: 2px; }
-
     .phrase-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
     .phrase-item { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 8px 10px; }
     .phrase-zh { font-size: 11.5px; font-weight: 700; color: #64748b; }
@@ -2002,7 +3341,6 @@
     .phrase-romaji { font-size: 10.5px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #4f46e5; margin-top: 3px; }
     .empty-tip { font-size: 12.5px; color: #94a3b8; font-weight: 700; padding: 8px 4px; }
 
-    /* 📱 手機螢幕寬度專屬最佳化（舒適單欄、絕不擠壓） */
     @media screen and (max-width: 600px) {
       .page-wrap { margin: 10px auto 32px; padding: 0 10px; }
       .cover-card { padding: 16px 16px; border-radius: 16px; }
@@ -2024,8 +3362,6 @@
     @media screen and (max-width: 390px) {
       .check-grid { grid-template-columns: 1fr; }
     }
-
-    /* 🖨️ A4 列印模式（鎖定高質感乾淨版面） */
     @media print {
       body { background: #fff; font-size: 12px; }
       .toolbar { display: none !important; }
@@ -2102,8 +3438,76 @@
   }
 
   // ==========================================================================
-  // 9. 全域快捷鍵與預覽文字被動複製掛鉤 (零 DOM 侵入)
-// ... existing code ...
+  // 13. 全域事件掛鉤（快捷鍵、捲動回頂部、交通膠囊接管、PDF 引擎接管）
+  // ==========================================================================
+  function bindGlobalHooks() {
+    // 1. 捲動顯示回頂部按鈕
+    window.addEventListener('scroll', () => {
+      if (!topBtnEl) return;
+      const inTrip = state.vm && state.vm.appState === 'TRIP';
+      topBtnEl.classList.toggle('stp-show', inTrip && window.scrollY > 280);
+    }, { passive: true });
+
+    // 2. 鍵盤快捷鍵（Ctrl+Z / Ctrl+Y / Escape）
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && state.activeModal) {
+        closeModal();
+        return;
+      }
+      const tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) {
+        return;
+      }
+      const isMod = e.ctrlKey || e.metaKey;
+      if (!isMod) return;
+      if (e.key.toLowerCase() === 'z' && !e.shiftKey) {
+        if (state.vm && state.vm.appState === 'TRIP' && state.vm.isEditor) {
+          e.preventDefault();
+          undo();
+        }
+      } else if (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey)) {
+        if (state.vm && state.vm.appState === 'TRIP' && state.vm.isEditor) {
+          e.preventDefault();
+          redo();
+        }
+      }
+    });
+
+    // 3. 捕獲階段接管行程時間軸上的交通膠囊點擊 -> 開啟「日系轉乘票卡」
+    document.addEventListener('click', (e) => {
+      const vm = state.vm;
+      if (!vm || vm.appState !== 'TRIP' || vm.currentView !== '行程') return;
+      const target = e.target;
+      if (!target || !target.closest) return;
+
+      const pill = target.closest('#app .group > div[class*="h-[30px]"] > div[class*="rounded-full"]');
+      if (!pill) return;
+
+      const groupEl = pill.closest('.group');
+      if (!groupEl || !groupEl.parentElement) return;
+      const allGroups = Array.from(groupEl.parentElement.children).filter(el => el.classList && el.classList.contains('group'));
+      const segIdx = allGroups.indexOf(groupEl);
+      if (segIdx < 0) return;
+
+      // 精準推算 dayIdx（相容總行程與單日預覽模式）
+      let dayIdx = -1;
+      if (typeof vm.activeDayTab === 'number') {
+        dayIdx = vm.activeDayTab;
+      } else {
+        let cur = groupEl.parentElement;
+        while (cur && cur.id !== 'app') {
+          const h3 = cur.querySelector(':scope > div > div > h3, :scope > div > h3, h3');
+          if (h3) {
+            const m = (h3.textContent || '').match(/Day\s*(\d+)/i);
+            if (m) {
+              dayIdx = parseInt(m[1], 10) - 1;
+              break;
+            }
+          }
+          cur = cur.parentElement;
+        }
+      }
+
       if (dayIdx >= 0 && vm.tripData?.itinerary?.[dayIdx]) {
         e.preventDefault();
         e.stopPropagation();
@@ -2111,7 +3515,7 @@
       }
     }, true);
 
-    // 模組七掛鉤 (捕獲階段)：無侵入接管「產生手冊並匯出 PDF」按鈕，改由新版美學排版引擎輸出
+    // 4. 捕獲階段無侵入接管「產生手冊並匯出 PDF」按鈕 -> 改由新版美學排版引擎輸出
     document.addEventListener('click', (e) => {
       const vm = state.vm;
       if (!vm || !vm.showPdfExportModal) return;
@@ -2128,5 +3532,91 @@
   }
 
   // ==========================================================================
-  // 10. 安全啟動器：等待主程式 Vue 3 實例掛載後自動接上監聽
-// ... existing code ...
+  // 14. 安全啟動器：等待主程式 Vue 3 實例掛載後自動接上監聽
+  // ==========================================================================
+  function findVueProxy() {
+    const appEl = document.getElementById('app');
+    if (!appEl) return null;
+    const candidates = [
+      appEl.__vue_app__?._instance?.proxy,
+      appEl._vnode?.component?.proxy,
+      appEl.__vue_app__?._container?._vnode?.component?.proxy,
+      appEl.__vueParentComponent?.proxy
+    ];
+    for (const p of candidates) {
+      if (p && 'tripData' in p && 'appState' in p) return p;
+    }
+    return null;
+  }
+
+  function attachToVue(vm) {
+    state.vm = vm;
+    injectStyles();
+    createPluginDom();
+    bindGlobalHooks();
+    updateDockUI();
+
+    // 若載入時已在行程內，立刻建立初始快照
+    if (vm.appState === 'TRIP' && vm.tripData) {
+      state.lastTripId = vm.currentTripId || '__current__';
+      resetHistory(vm.tripData);
+    }
+
+    // 透過 Vue 3 內建 $watch 安全監聽狀態切換與資料變更
+    if (typeof vm.$watch === 'function') {
+      vm.$watch(() => vm.appState, (newState) => {
+        updateDockUI();
+        if (newState === 'TRIP' && vm.tripData) {
+          state.lastTripId = vm.currentTripId || '__current__';
+          resetHistory(vm.tripData);
+        }
+      });
+
+      vm.$watch(() => vm.isEditor, () => updateDockUI());
+      vm.$watch(() => vm.currentView, () => updateDockUI());
+
+      vm.$watch(() => vm.currentTripId, (newId) => {
+        if (vm.appState === 'TRIP' && newId !== state.lastTripId) {
+          state.lastTripId = newId;
+          setTimeout(() => {
+            if (vm.tripData) resetHistory(vm.tripData);
+          }, 200);
+        }
+      });
+
+      vm.$watch(() => vm.tripData, (newVal) => {
+        if (vm.appState === 'TRIP' && vm.isEditor && !vm.isSetup && !state.isRestoring) {
+          scheduleSnapshot(newVal);
+        }
+      }, { deep: true });
+    } else {
+      // 安全備援輪詢（防止極端環境無 $watch）
+      setInterval(() => {
+        updateDockUI();
+        if (vm.appState === 'TRIP' && vm.isEditor && !vm.isSetup && !state.isRestoring) {
+          scheduleSnapshot(vm.tripData);
+        }
+      }, 800);
+    }
+  }
+
+  function bootstrap() {
+    let attempts = 0;
+    const timer = setInterval(() => {
+      attempts += 1;
+      const proxy = findVueProxy();
+      if (proxy) {
+        clearInterval(timer);
+        attachToVue(proxy);
+      } else if (attempts > 150) {
+        clearInterval(timer);
+      }
+    }, 100);
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', bootstrap);
+  } else {
+    bootstrap();
+  }
+})();
