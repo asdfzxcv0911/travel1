@@ -5,11 +5,11 @@
  * 特點：完全不修改 index.html / travel-plugin.js / flight-plugin.js / transport-plugin.js
  * 內含 6 大專業旅遊 App 級功能：
  *   1. 📸 雜誌感全幅飯店主圖 ＋ 浮動玻璃徽章（Day X ~ Day Y / 共住幾晚 / 入住倒數 / 點圖看相簿）
- *   2. 🕒 精品 Check-in / Check-out 時間軸 ＋ 房型 ＋ 訂房代號一鍵複製（補齊原版缺少的訂房代號輸入框）
- *   3. ✨ 卡片正面直接呈現地址、電話、設施膠囊、備忘錄與憑證縮圖，免反覆點開四宮格
+ *   2. 🕒 精品 Check-in / Check-out 時間軸 ＋ 房型 ＋ 訂房代號一鍵複製 ＋ 訂單連結膠囊
+ *   3. ✨ 卡片正面直接呈現地址、電話、設施膠囊與備忘錄（預覽自動隱藏底部重複憑證列）
  *   4. 🚕 全螢幕「給司機看 / 櫃檯報到卡」（大字體高對比地址＋日本自駕車機電話＋前後飯店切換）
- *   5. 🏷️ 多飯店快速篩選跳轉膠囊（適合 13 天多飯店切換旅程）
- *   6. 🛡️ 預覽與分享連結徹底隱藏原始卡片，編輯模式提供精品快速編輯視窗並無縫串接原版傳圖
+ *   5. 🏷️ 多飯店快速篩選跳轉膠囊（適合長天數多飯店切換旅程）
+ *   6. ⚡ Vue post-flush 零閃爍同步渲染 ＋ 預覽隱藏原始卡片 ＋ 精品快速編輯視窗
  * ============================================================================
  */
 (() => {
@@ -701,7 +701,7 @@
         white-space: nowrap;
       }
 
-      /* 房型與訂房代號重點條 */
+      /* 房型、訂房代號與訂單連結重點條 */
       .shp-meta-strip {
         display: flex;
         flex-wrap: wrap;
@@ -1476,20 +1476,6 @@
     if (stage) stage.remove();
     state.lastStageHtml = '';
   }
-    if (nativeViewEl && nativeViewEl.parentElement && stage.nextSibling !== nativeViewEl) {
-      nativeViewEl.parentElement.insertBefore(stage, nativeViewEl);
-    }
-    return stage;
-  }
-
-  function cleanupInlineStage() {
-    if (state.nativeViewEl) {
-      try { state.nativeViewEl.removeAttribute('data-shp-hidden'); } catch (e) {}
-      state.nativeViewEl = null;
-    }
-    const stage = document.getElementById('shp-inline-stage');
-    if (stage) stage.remove();
-  }
 
   // ==========================================================================
   // 6. 渲染單張精品星級飯店卡片
@@ -1732,7 +1718,7 @@
   }
 
   // ==========================================================================
-  // 7. 渲染住宿主舞台（多飯店快篩 ＋ 乾淨預覽 ＋ 編輯零衝突）
+  // 7. 渲染住宿主舞台（零閃爍同步替換 ＋ 多飯店快篩 ＋ 乾淨預覽）
   // ==========================================================================
   function renderHotelStageNow(retryCount = 0) {
     const vm = state.vm;
@@ -1767,25 +1753,6 @@
       `);
       return;
     }
-    state.nativeViewEl = nativeViewEl;
-    const stage = ensureInlineStage(nativeViewEl);
-
-    const hotels = Array.isArray(vm.tripData?.accommodations) ? vm.tripData.accommodations : [];
-    const effectiveProMode = vm.isEditor ? state.proMode : true;
-
-    // 僅限編輯者手動切換暫看原始卡片
-    if (vm.isEditor && !effectiveProMode) {
-      nativeViewEl.removeAttribute('data-shp-hidden');
-      stage.innerHTML = `
-        <div class="shp-mode-banner">
-          <div class="shp-mode-banner-text">
-            📋 目前暫時顯示原始住宿卡片（預覽與分享連結只會呈現精品飯店卡）
-          </div>
-          <button type="button" class="shp-mode-banner-btn" data-act="mode-pro">✨ 返回精品卡片</button>
-        </div>
-      `;
-      return;
-    }
 
     // 隱藏原生重複區塊，呈現精品飯店舞台
     nativeViewEl.setAttribute('data-shp-hidden', '1');
@@ -1802,7 +1769,7 @@
       state.activeFilterIdx = 'ALL';
     }
 
-    // 多飯店快速篩選列（2 間以上自動顯示，方便 13 天長旅程秒切換）
+    // 多飯店快速篩選列（2 間以上自動顯示，方便長天數旅程秒切換）
     const filterBarHtml = hotels.length >= 2
       ? `
         <div class="shp-filter-bar">
@@ -1893,14 +1860,6 @@
       renderHotelStageNow(0);
       if (state.driverModalIdx !== null) renderDriverModal();
     });
-  }
-
-  function scheduleRender() {
-    if (state.renderTimer) clearTimeout(state.renderTimer);
-    state.renderTimer = setTimeout(() => {
-      renderHotelStageNow(0);
-      if (state.driverModalIdx !== null) renderDriverModal();
-    }, 30);
   }
 
   // ==========================================================================
@@ -2215,13 +2174,13 @@
         const field = target.getAttribute('data-bind');
         if (field) {
           hotel[field] = target.value;
-          scheduleRender();
+          scheduleRender(false);
           return;
         }
         const amField = target.getAttribute('data-bind-am');
         if (amField) {
           hotel.amenities[amField] = target.type === 'checkbox' ? target.checked : target.value;
-          scheduleRender();
+          scheduleRender(false);
         }
       };
       formEl.addEventListener('input', syncField);
@@ -2245,7 +2204,7 @@
               const hotel = state.vm?.tripData?.accommodations?.[idx];
               if (hotel && dateStr) {
                 hotel.dateRange = dateStr;
-                scheduleRender();
+                scheduleRender(false);
               }
             }
           });
@@ -2262,7 +2221,7 @@
               const hotel = state.vm?.tripData?.accommodations?.[idx];
               if (hotel && timeStr) {
                 hotel.checkInTime = timeStr;
-                scheduleRender();
+                scheduleRender(false);
               }
             }
           });
@@ -2279,7 +2238,7 @@
               const hotel = state.vm?.tripData?.accommodations?.[idx];
               if (hotel && timeStr) {
                 hotel.checkOutTime = timeStr;
-                scheduleRender();
+                scheduleRender(false);
               }
             }
           });
@@ -2317,26 +2276,26 @@
     if (act === 'mode-pro') {
       state.proMode = true;
       state.settingsOpen = false;
-      renderHotelStageNow();
+      renderHotelStageNow(0);
     } else if (act === 'mode-raw') {
       if (vm.isEditor) {
         state.proMode = false;
         state.settingsOpen = false;
-        renderHotelStageNow();
+        renderHotelStageNow(0);
       }
     } else if (act === 'toggle-settings') {
       state.settingsOpen = !state.settingsOpen;
-      renderHotelStageNow();
+      renderHotelStageNow(0);
     } else if (act === 'filter') {
       const f = el.getAttribute('data-filter');
       state.activeFilterIdx = f === 'ALL' ? 'ALL' : Number(f);
-      renderHotelStageNow();
+      renderHotelStageNow(0);
     } else if (act === 'add-hotel') {
       if (vm.isEditor && typeof vm.addAccommodation === 'function') {
         vm.addAccommodation();
         state.activeFilterIdx = 'ALL';
         const newIdx = (vm.tripData?.accommodations?.length || 1) - 1;
-        scheduleRender();
+        scheduleRender(false);
         setTimeout(() => openEditModal(newIdx), 60);
       }
     } else if (act === 'open-edit') {
@@ -2346,13 +2305,13 @@
       e.stopPropagation();
       if (vm.isEditor && typeof vm.moveAccommodationUp === 'function') {
         vm.moveAccommodationUp(idx);
-        scheduleRender();
+        scheduleRender(false);
       }
     } else if (act === 'move-down') {
       e.stopPropagation();
       if (vm.isEditor && typeof vm.moveAccommodationDown === 'function') {
         vm.moveAccommodationDown(idx);
-        scheduleRender();
+        scheduleRender(false);
       }
     } else if (act === 'delete-hotel') {
       e.stopPropagation();
@@ -2361,11 +2320,11 @@
         if (typeof vm.customConfirm === 'function') {
           vm.customConfirm(`確定要刪除「${label}」嗎？`, () => {
             vm.removeAccommodation(idx);
-            scheduleRender();
+            scheduleRender(false);
           });
         } else {
           vm.removeAccommodation(idx);
-          scheduleRender();
+          scheduleRender(false);
         }
       }
     } else if (act === 'copy') {
@@ -2379,7 +2338,7 @@
       const key = el.getAttribute('data-key');
       if (key) {
         state.expandedMemos[key] = !state.expandedMemos[key];
-        renderHotelStageNow();
+        renderHotelStageNow(0);
       }
     } else if (act === 'open-driver') {
       openDriverModal(idx);
@@ -2389,7 +2348,7 @@
       if (state.driverModalIdx < list.length - 1) openDriverModal(state.driverModalIdx + 1);
     } else if (act === 'close-modal') {
       closeAllModals();
-      scheduleRender();
+      scheduleRender(false);
     } else if (act === 'hero-gallery' || act === 'open-gallery-lightbox') {
       e.stopPropagation();
       const imgs = list[idx]?.images;
@@ -2443,6 +2402,7 @@
       }
     });
 
+    // 使用 flush: 'post' 在瀏覽器繪製前同步完成替換，徹底消除分頁切換閃爍
     if (typeof vm.$watch === 'function') {
       vm.$watch(() => vm.appState, () => scheduleRender(true), { flush: 'post' });
       vm.$watch(() => vm.currentView, (view) => {
@@ -2468,7 +2428,7 @@
     } else {
       setInterval(() => {
         if (vm.appState === 'TRIP' && vm.currentView === '住宿') {
-          renderHotelStageNow();
+          renderHotelStageNow(0);
         }
       }, 600);
     }
@@ -2488,40 +2448,6 @@
         clearInterval(timer);
       }
     }, 30);
-  }
-        scheduleRender();
-      });
-      vm.$watch(() => vm.tripData?.accommodations, () => scheduleRender(), { deep: true });
-      vm.$watch(() => vm.tripData?.startDate, () => scheduleRender());
-      // 當關閉原版傳圖視窗後，同步更新快速編輯視窗上的照片數量
-      vm.$watch(() => vm.activeAccModalType, (newVal) => {
-        if (!newVal && state.editModalIdx !== null) {
-          renderEditModal();
-        }
-      });
-    } else {
-      setInterval(() => {
-        if (vm.appState === 'TRIP' && vm.currentView === '住宿') {
-          renderHotelStageNow();
-        }
-      }, 600);
-    }
-
-    scheduleRender();
-  }
-
-  function bootstrap() {
-    let attempts = 0;
-    const timer = setInterval(() => {
-      attempts += 1;
-      const proxy = findVueProxy();
-      if (proxy) {
-        clearInterval(timer);
-        attachToVue(proxy);
-      } else if (attempts > 150) {
-        clearInterval(timer);
-      }
-    }, 100);
   }
 
   if (document.readyState === 'loading') {
