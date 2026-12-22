@@ -41,6 +41,10 @@
     // UI 狀態
     activeModal: null, // null | 'search' | 'calc' | 'copy'
     toastTimer: null,
+    scrollLocked: false,
+    prevBodyOverflow: '',
+    prevHtmlOverflow: '',
+    searchFilter: 'ALL',
     // 計算機狀態
     calcCurrency: 'JPY',
     calcCustomRate: null,
@@ -392,6 +396,8 @@
         align-items: center;
         justify-content: center;
         padding: 14px;
+        overscroll-behavior: contain;
+        touch-action: none;
       }
       .stp-modal {
         background: #ffffff;
@@ -444,8 +450,28 @@
       .stp-modal-body {
         padding: 16px;
         overflow-y: auto;
+        -webkit-overflow-scrolling: touch;
+        overscroll-behavior: contain;
+        touch-action: pan-y;
         background: #f8fafc;
         flex: 1;
+      }
+      .stp-filter-row {
+        display: flex;
+        gap: 6px;
+        overflow-x: auto;
+        padding: 10px 0 2px;
+        scrollbar-width: none;
+        -ms-overflow-style: none;
+      }
+      .stp-filter-row::-webkit-scrollbar {
+        display: none;
+      }
+      .stp-filter-row .stp-pill {
+        flex-shrink: 0;
+        white-space: nowrap;
+        padding: 5px 10px;
+        font-size: 11px;
       }
       .stp-input {
         width: 100%;
@@ -945,18 +971,47 @@
   // ==========================================================================
   // 8. 彈出視窗管理 (搜尋 / 匯率退稅計算機 / 重要資訊速抄卡)
   // ==========================================================================
+  function lockPageScroll() {
+    if (state.scrollLocked) return;
+    state.prevBodyOverflow = document.body.style.overflow;
+    state.prevHtmlOverflow = document.documentElement.style.overflow;
+    document.body.style.overflow = 'hidden';
+    document.documentElement.style.overflow = 'hidden';
+    state.scrollLocked = true;
+  }
+
+  function unlockPageScroll() {
+    if (!state.scrollLocked) return;
+    document.body.style.overflow = state.prevBodyOverflow || '';
+    document.documentElement.style.overflow = state.prevHtmlOverflow || '';
+    state.scrollLocked = false;
+  }
+
+  function bindBackdropScrollGuard() {
+    const backdrop = document.getElementById('stp-backdrop');
+    if (!backdrop) return;
+    // 防止手指滑到半透明遮罩時拉動底層網頁
+    backdrop.addEventListener('touchmove', (e) => {
+      if (e.target === backdrop) e.preventDefault();
+    }, { passive: false });
+  }
+
   function closeModal() {
     state.activeModal = null;
     if (modalHostEl) modalHostEl.innerHTML = '';
+    unlockPageScroll();
   }
 
   function openModal(type) {
     if (!state.vm || state.vm.appState !== 'TRIP') return;
     state.activeModal = type;
+    lockPageScroll();
 
     if (type === 'search') renderSearchModal();
     else if (type === 'calc') renderCalcModal();
     else if (type === 'copy') renderCopyModal();
+
+    bindBackdropScrollGuard();
   }
 
   // --------------------------------------------------------------------------
@@ -1120,6 +1175,15 @@
   function renderSearchModal() {
     const vm = state.vm;
     const allItems = buildSearchIndex(vm);
+    state.searchFilter = 'ALL';
+
+    // 統計各模組現有筆數，產生快速篩選標籤
+    const moduleOrder = ['📅 行程', '☔ 備案', '🏨 住宿', '✈️ 航班', '🚅 交通', '🛍️ 購物', '🎒 行李', '💸 花費'];
+    const moduleCounts = {};
+    allItems.forEach(it => {
+      moduleCounts[it.module] = (moduleCounts[it.module] || 0) + 1;
+    });
+    const activeModules = moduleOrder.filter(m => moduleCounts[m] > 0);
 
     modalHostEl.innerHTML = `
       <div class="stp-backdrop" id="stp-backdrop">
@@ -1130,7 +1194,13 @@
           </div>
           <div class="stp-modal-body">
             <input type="text" id="stp-search-input" class="stp-input" placeholder="輸入景點、餐廳、飯店、伴手禮、訂位代號或備忘錄...">
-            <div id="stp-search-count" style="font-size:11px;font-weight:800;color:#64748b;margin:10px 2px 8px;"></div>
+            <div class="stp-filter-row" id="stp-search-filters">
+              <button type="button" class="stp-pill stp-active" data-mod="ALL">全部 (${allItems.length})</button>
+              ${activeModules.map(m => `
+                <button type="button" class="stp-pill" data-mod="${esc(m)}">${esc(m)} (${moduleCounts[m]})</button>
+              `).join('')}
+            </div>
+            <div id="stp-search-count" style="font-size:11px;font-weight:800;color:#64748b;margin:8px 2px;"></div>
             <div id="stp-search-results"></div>
           </div>
         </div>
@@ -1143,27 +1213,35 @@
     document.getElementById('stp-modal-close').addEventListener('click', closeModal);
 
     const inputEl = document.getElementById('stp-search-input');
+    const filterRowEl = document.getElementById('stp-search-filters');
     const countEl = document.getElementById('stp-search-count');
     const listEl = document.getElementById('stp-search-results');
 
     function updateResults() {
       const kw = inputEl.value.trim();
       const kwLower = kw.toLowerCase();
+
+      // 先依模組快篩，再依關鍵字比對（完全解除 18 / 60 筆截斷限制）
+      const scoped = state.searchFilter === 'ALL'
+        ? allItems
+        : allItems.filter(it => it.module === state.searchFilter);
+
       const matched = kwLower
-        ? allItems.filter(it => it.searchBlob.includes(kwLower))
-        : allItems.slice(0, 18);
+        ? scoped.filter(it => it.searchBlob.includes(kwLower))
+        : scoped;
 
       countEl.textContent = kw
         ? `找到 ${matched.length} 筆符合「${kw}」的項目（點擊可直接跳轉）`
-        : `共收錄 ${allItems.length} 筆旅程資料，輸入關鍵字立即篩選：`;
+        : `目前顯示全部 ${matched.length} 筆資料（點擊可直接跳轉）：`;
 
       listEl.innerHTML = '';
       if (matched.length === 0) {
-        listEl.innerHTML = `<div style="text-align:center;padding:30px 10px;color:#94a3b8;font-weight:800;font-size:13px;">找不到符合「${esc(kw)}」的資料 🧐</div>`;
+        listEl.innerHTML = `<div style="text-align:center;padding:30px 10px;color:#94a3b8;font-weight:800;font-size:13px;">找不到符合條件的資料 🧐</div>`;
         return;
       }
 
-      matched.slice(0, 60).forEach(item => {
+      const frag = document.createDocumentFragment();
+      matched.forEach(item => {
         const div = document.createElement('div');
         div.className = 'stp-search-item';
         div.innerHTML = `
@@ -1179,9 +1257,20 @@
           closeModal();
           showToast(`📍 已跳轉至 ${item.module} (${item.badge})`, { duration: 2000 });
         });
-        listEl.appendChild(div);
+        frag.appendChild(div);
       });
+      listEl.appendChild(frag);
     }
+
+    filterRowEl.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-mod]');
+      if (!btn) return;
+      state.searchFilter = btn.dataset.mod;
+      filterRowEl.querySelectorAll('.stp-pill').forEach(p => {
+        p.classList.toggle('stp-active', p.dataset.mod === state.searchFilter);
+      });
+      updateResults();
+    });
 
     inputEl.addEventListener('input', updateResults);
     updateResults();
