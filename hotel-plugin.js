@@ -750,6 +750,22 @@
         white-space: nowrap;
       }
       .shp-ref-add-hint:hover { border-color: #94a3b8; color: #334155; }
+      .shp-order-link-pill {
+        text-decoration: none;
+        border: 1.5px solid #a7f3d0;
+        background: #ecfdf5;
+        color: #047857;
+        border-radius: 10px;
+        padding: 5px 10px;
+        font-size: 12px;
+        font-weight: 900;
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        white-space: nowrap;
+        transition: background 0.15s ease;
+      }
+      .shp-order-link-pill:hover { background: #d1fae5; }
 
       /* 飯店設施膠囊列 */
       .shp-amenities-row {
@@ -855,6 +871,7 @@
         display: grid;
         gap: 8px;
       }
+      .shp-actions.shp-cols-1 { grid-template-columns: 1fr; }
       .shp-actions.shp-cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .shp-actions.shp-cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 
@@ -1494,14 +1511,14 @@
     const photoPillHtml = images.length > 0
       ? `<button type="button" class="shp-photo-pill" data-act="open-gallery-lightbox" data-idx="${idx}" data-stop-hero="1">
           <span>🖼️</span><span>${images.length} 張</span>
-         </button>`
+        </button>`
       : (vm.isEditor
         ? `<button type="button" class="shp-photo-pill" data-act="open-native-modal" data-modal="gallery" data-idx="${idx}" data-stop-hero="1">
-            <span>＋</span><span>封面照</span>
-           </button>`
+            <span>🖼️</span><span>＋照片</span>
+          </button>`
         : '');
 
-    // 房型與訂房代號重點條
+    // 房型、訂房代號與訂單連結重點條
     const refStr = String(hotel.bookingRef || '').trim();
     const metaItems = [];
     if (hotel.roomType) {
@@ -1518,6 +1535,13 @@
         <button type="button" class="shp-ref-add-hint" data-act="open-edit" data-idx="${idx}">
           ＋ 補填訂房代號
         </button>
+      `);
+    }
+    if (hotel.bookingLink) {
+      metaItems.push(`
+        <a href="${esc(hotel.bookingLink)}" target="_blank" rel="noopener noreferrer" class="shp-order-link-pill">
+          <span>🔗</span><span>訂單連結</span><span style="font-size:10px;">↗</span>
+        </a>
       `);
     }
     const metaStripHtml = metaItems.length > 0
@@ -1595,14 +1619,8 @@
     } else if (vouchers.length > 0) {
       actionBtns.push(`
         <button type="button" class="shp-act-btn" data-act="open-voucher-lightbox" data-idx="${idx}" data-img-idx="0">
-          <span>🧾</span><span>訂房憑證</span>
+          <span>🧾</span><span>${vouchers.length > 1 ? `憑證(${vouchers.length})` : '訂房憑證'}</span>
         </button>
-      `);
-    } else if (hotel.bookingLink) {
-      actionBtns.push(`
-        <a href="${esc(hotel.bookingLink)}" target="_blank" rel="noopener noreferrer" class="shp-act-btn">
-          <span>🧾</span><span>訂房連結</span>
-        </a>
       `);
     } else if (images.length > 0) {
       actionBtns.push(`
@@ -1612,25 +1630,22 @@
       `);
     }
 
-    const actionsHtml = `<div class="shp-actions shp-cols-${actionBtns.length === 2 ? '2' : '3'}">${actionBtns.join('')}</div>`;
+    const actionsHtml = `<div class="shp-actions shp-cols-${actionBtns.length}">${actionBtns.join('')}</div>`;
 
-    // 底部打孔撕票線 + 憑證縮圖列（有憑證圖或訂房網連結時呈現）
+    // 底部憑證縮圖列：預覽與分享模式徹底隱藏（已由上方「🧾 訂房憑證」按鈕取代），僅編輯模式保留快速預覽
     let bottomVoucherSection = '';
-    if (vouchers.length > 0 || hotel.bookingLink) {
+    if (vm.isEditor && vouchers.length > 0) {
       bottomVoucherSection = `
         <div class="shp-perf-divider"><div class="shp-perf-line"></div></div>
         <div class="shp-voucher-strip">
           <div class="shp-voucher-head">
-            <span class="shp-voucher-lbl">🧾 訂房憑證與訂單 (${vouchers.length})</span>
-            ${hotel.bookingLink ? `<a href="${esc(hotel.bookingLink)}" target="_blank" rel="noopener noreferrer" class="shp-link-chip">🔗 開啟訂單連結</a>` : ''}
+            <span class="shp-voucher-lbl">🧾 已上傳訂房憑證 (${vouchers.length})</span>
           </div>
-          ${vouchers.length > 0 ? `
-            <div class="shp-thumb-row">
-              ${vouchers.map((src, imgIdx) => `
-                <img src="${esc(src)}" class="shp-thumb-img" data-act="open-voucher-lightbox" data-idx="${idx}" data-img-idx="${imgIdx}" alt="訂房憑證" />
-              `).join('')}
-            </div>
-          ` : ''}
+          <div class="shp-thumb-row">
+            ${vouchers.map((src, imgIdx) => `
+              <img src="${esc(src)}" class="shp-thumb-img" data-act="open-voucher-lightbox" data-idx="${idx}" data-img-idx="${imgIdx}" alt="訂房憑證" />
+            `).join('')}
+          </div>
         </div>
       `;
     }
@@ -1927,14 +1942,19 @@
               </div>
 
               <!-- 訂房憑證快速放大 -->
-              ${vouchers.length > 0 ? `
+              ${(vouchers.length > 0 || h.bookingLink) ? `
                 <div>
-                  <div style="font-size:11px;font-weight:900;color:#64748b;margin-bottom:7px;">🧾 訂房憑證（點擊全螢幕放大）</div>
-                  <div class="shp-thumb-row">
-                    ${vouchers.map((src, imgIdx) => `
-                      <img src="${esc(src)}" class="shp-thumb-img" style="height:82px;" data-act="open-voucher-lightbox" data-idx="${idx}" data-img-idx="${imgIdx}" alt="訂房憑證" />
-                    `).join('')}
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:7px;">
+                    <span style="font-size:11px;font-weight:900;color:#64748b;">🧾 訂房憑證${vouchers.length > 0 ? '（點擊全螢幕放大）' : ''}</span>
+                    ${h.bookingLink ? `<a href="${esc(h.bookingLink)}" target="_blank" rel="noopener noreferrer" class="shp-link-chip">🔗 開啟訂單連結 ↗</a>` : ''}
                   </div>
+                  ${vouchers.length > 0 ? `
+                    <div class="shp-thumb-row">
+                      ${vouchers.map((src, imgIdx) => `
+                        <img src="${esc(src)}" class="shp-thumb-img" style="height:82px;" data-act="open-voucher-lightbox" data-idx="${idx}" data-img-idx="${imgIdx}" alt="訂房憑證" />
+                      `).join('')}
+                    </div>
+                  ` : ''}
                 </div>
               ` : ''}
             </div>
