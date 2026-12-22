@@ -3,373 +3,250 @@
  * 智慧旅遊計畫 - 非侵入式全能外掛套件 (travel-plugin.js)
  * 架構：IIFE + Vue 3 Instance Safe Hooking + Isolated DOM Injection
  * 特點：完全不修改 index.html 主程式，所有 UI 渲染於 #app 外部獨立節點，零衝突、可隨時熱插拔
- * 內含 7 大模組：
+ * 內含 8 大模組：
  *   1. ↩️ 上一步 / ↪️ 下一步 (Undo / Redo 歷史時光機，支援 Ctrl+Z / Ctrl+Y)
  *   2. 🛡️ 誤刪即時急救條 (偵測到任何項目減少時，底部跳出 6 秒快速復原提示)
  *   3. 🔍 全行程關鍵字搜尋 (搜遍行程/備忘錄/雨天備案/住宿/航班/交通/購物/行李/花費並一鍵跳轉)
  *   4. 💱 隨手匯率＆退稅計算機 (沿用系統即時匯率、支援免稅 10%/8%、折扣與多人分攤)
- *   5. 📋 重要資訊一鍵速抄卡 (彙整飯店中英文名/地址/電話、訂位代號、入境資訊，一鍵複製)
+ *   5. 📋 重要資訊一鍵速抄卡 (彙整飯店中英文名/地址/電話、訂位代號、入境資訊，自動去重一鍵複製)
  *   6. ⬆️ 一鍵回頂部浮動按鈕 (自動避開右下角新增花費按鈕)
- *   7. 🚆 交通視覺全面升級 (時間軸美化 ＋ 日系轉乘票卡 ＋ 整日電車路線動線圖)
+ *   7. 🚆 交通視覺全面升級 (時間軸美化 ＋ 日系轉乘票卡 ＋ 整日電車路線動線圖，手機寬度最佳化)
+ *   8. 📄 離線 PDF 手冊美學重排引擎 (自動隱藏所有網址、省略空欄位、電腦/平板/手機與 A4 列印全自適應)
  * ============================================================================
  */
-(function () {
-  'use strict';
-
-  // 防止重複載入
-  if (window.__SMART_TRAVEL_PLUGIN_LOADED__) return;
-  window.__SMART_TRAVEL_PLUGIN_LOADED__ = true;
-
-  // ==========================================================================
-  // 1. 全域狀態與設定
-  // ==========================================================================
-  const MAX_HISTORY = 40;
-
-  const state = {
-    vm: null,
-    unwatchTrip: null,
-    unwatchApp: null,
-    // Undo / Redo 歷史堆疊
-    undoStack: [],
-    redoStack: [],
-    lastSnapshotStr: null,
-    lastCleanHash: null,
-    lastCounts: null,
-    activeTripKey: null,
-    isRestoring: false,
-    recordTimer: null,
-    // UI 狀態
-    activeModal: null, // null | 'search' | 'calc' | 'copy' | 'route' | 'ticket'
-    toastTimer: null,
-    scrollLocked: false,
-    prevBodyOverflow: '',
-    prevHtmlOverflow: '',
-    searchFilter: 'ALL',
-    // 交通視覺模組狀態
-    routeDayIdx: 0,
-    ticketDayIdx: 0,
-    ticketSegIdx: 0,
-    // 計算機狀態
-    calcCurrency: 'JPY',
-    calcCustomRate: null,
-    calcAmount: '',
-    calcTaxMode: 'none', // 'none' | 'tax10' | 'tax8' | 'disc95' | 'disc90'
-    calcSplit: 1
-  };
-
-  // ==========================================================================
-  // 2. 工具函式 (安全存取 Vue 實例、剪貼簿、防 XSS、資料雜湊)
-  // ==========================================================================
-
-  /**
-   * 非侵入式取得 #app 上的 Vue 3 根元件 Proxy 實例
-   */
-  function getVueVM() {
-    try {
-      const el = document.getElementById('app');
-      if (!el) return null;
-      if (el._vnode && el._vnode.component && el._vnode.component.proxy) {
-        return el._vnode.component.proxy;
-      }
-      if (el.__vue_app__ && el.__vue_app__._instance) {
-        return el.__vue_app__._instance.proxy || el.__vue_app__._instance.setupState;
-      }
-      if (el.__vue_app__ && el.__vue_app__._container && el.__vue_app__._container._vnode?.component?.proxy) {
-        return el.__vue_app__._container._vnode.component.proxy;
-      }
-    } catch (e) {
-      // 尚未掛載完成時靜默忽略
-    }
-    return null;
-  }
-
-  /**
-   * HTML 字元跳脫，防止 XSS
-   */
-  function esc(str) {
-    if (str === null || str === undefined) return '';
-    return String(str)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
-  }
-
-  /**
-   * 跨環境安全複製文字（相容 iFrame 與手機瀏覽器）
-   */
-  function copyTextSafe(text, label) {
-    if (!text) return;
-    const str = String(text).trim();
-    if (!str) return;
-
-    let copied = false;
-    try {
-      const ta = document.createElement('textarea');
-      ta.value = str;
-      ta.setAttribute('readonly', '');
-      ta.style.position = 'fixed';
-      ta.style.top = '-9999px';
-      ta.style.left = '-9999px';
-      document.body.appendChild(ta);
-      ta.focus();
-      ta.select();
-      ta.setSelectionRange(0, str.length);
-      copied = document.execCommand('copy');
-      document.body.removeChild(ta);
-    } catch (e) {
-      copied = false;
-    }
-
-    if (!copied && navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(str).then(() => {
-        showToast(`✅ 已複製${label ? '「' + label + '」' : ''}`, { duration: 2200 });
-      }).catch(() => {
-        showToast('❌ 複製失敗，請手動選取文字', { duration: 2500 });
-      });
-      return;
-    }
-
-    if (copied) {
-      showToast(`✅ 已複製${label ? '「' + label + '」' : ''}`, { duration: 2200 });
-    } else {
-      showToast('❌ 複製失敗，請手動選取文字', { duration: 2500 });
-    }
-  }
-
-  /**
-   * 去除純 UI 展開/鎖定暫存欄位，取得純內容雜湊字串
-   * 避免點開齒輪選單或展開收合時誤觸歷史記錄
-   */
-  const VOLATILE_KEYS = new Set([
-    'showMenu', 'showSummary', 'showBackups', 'showPax', 'showSteps',
-    'isLocked', 'tempImageUrl', 'tempBookingImageUrl', 'tempQrUrl',
-    'editLink', 'editMap', 'editMemo', 'editOperatingHours',
-    'editBookedInfo', 'editTickets', 'editBookingLink'
-  ]);
-
-  function getCleanDataHash(obj) {
-    try {
-      return JSON.stringify(obj, (key, val) => {
-        if (VOLATILE_KEYS.has(key)) return undefined;
-        return val;
-      });
-    } catch (e) {
-      return '';
-    }
-  }
-
-  /**
-   * 計算各模組資料筆數，用於精準偵測「誤刪」事件
-   */
-  function getDataCounts(data) {
-    if (!data || typeof data !== 'object') return null;
-    const itineraryItems = Array.isArray(data.itinerary)
-      ? data.itinerary.reduce((s, d) => s + (Array.isArray(d.items) ? d.items.length : 0), 0)
-      : 0;
-    const backups = Array.isArray(data.itinerary)
-      ? data.itinerary.reduce((s, d) => s + (Array.isArray(d.backups) ? d.backups.length : 0), 0)
-      : 0;
-    const luggageItems = Array.isArray(data.luggage)
-      ? data.luggage.reduce((s, c) => s + (Array.isArray(c.items) ? c.items.length : 0), 0)
-      : 0;
-
-    return {
-      itineraryItems,
-      backups,
-      flights: Array.isArray(data.flights) ? data.flights.length : 0,
-      transports: Array.isArray(data.transports) ? data.transports.length : 0,
-      accommodations: Array.isArray(data.accommodations) ? data.accommodations.length : 0,
-      luggageCats: Array.isArray(data.luggage) ? data.luggage.length : 0,
-      luggageItems,
-      shopping: Array.isArray(data.shoppingList) ? data.shoppingList.length : 0,
-      expenses: Array.isArray(data.expenses) ? data.expenses.length : 0
-    };
-  }
-
-  function detectDeletedLabel(prevC, nextC) {
-    if (!prevC || !nextC) return null;
-    if (nextC.itineraryItems < prevC.itineraryItems) return '行程景點';
-    if (nextC.backups < prevC.backups) return '雨天備案';
-    if (nextC.flights < prevC.flights) return '航班資訊';
-    if (nextC.transports < prevC.transports) return '交通/租車';
-    if (nextC.accommodations < prevC.accommodations) return '住宿飯店';
-    if (nextC.luggageCats < prevC.luggageCats) return '行李分類';
-    if (nextC.luggageItems < prevC.luggageItems) return '行李物品';
-    if (nextC.shopping < prevC.shopping) return '購物項目';
-    if (nextC.expenses < prevC.expenses) return '花費紀錄';
-    return null;
-  }
-
-  /**
-   * 依據目的地自動推測預設外幣
-   */
-  function detectDefaultCurrency(dest) {
-    if (!dest) return 'JPY';
-    const d = String(dest).toUpperCase();
-    if (d.includes('日') || d.includes('東京') || d.includes('大阪') || d.includes('沖繩') || d.includes('北海道') || d.includes('京都') || d.includes('福岡') || d.includes('仙台')) return 'JPY';
-    if (d.includes('韓') || d.includes('首爾') || d.includes('釜山') || d.includes('濟州')) return 'KRW';
-    if (d.includes('泰') || d.includes('曼谷') || d.includes('清邁')) return 'THB';
-    if (d.includes('美') || d.includes('紐約') || d.includes('洛杉磯')) return 'USD';
-    if (d.includes('歐') || d.includes('法') || d.includes('德') || d.includes('義') || d.includes('荷') || d.includes('瑞')) return 'EUR';
-    if (d.includes('英') || d.includes('倫敦')) return 'GBP';
-    if (d.includes('港') && !d.includes('連港')) return 'HKD';
-    if (d.includes('澳門')) return 'MOP';
-    if (d.includes('澳')) return 'AUD';
-    if (d.includes('中') || d.includes('北京') || d.includes('上海')) return 'CNY';
-    return 'JPY';
-  }
-
+// ... existing code ...
   /**
    * 交通時間友善格式化 (例：95 -> 1小時 35分)
    */
   function formatDurationCN(val) {
     const m = parseInt(val, 10);
     if (isNaN(m) || m <= 0) return '時間未設定';
-    if (m < 60) return `${m} 分鐘`;
+    if (m < 60) return `${m}分鐘`;
     const h = Math.floor(m / 60);
     const rm = m % 60;
-    return rm > 0 ? `${h} 小時 ${rm} 分` : `${h} 小時`;
+    return rm > 0 ? `${h}小時${rm}分` : `${h}小時`;
   }
 
   /**
-   * 依交通工具回傳專屬視覺配色主題與 Google Maps 導航模式
+   * 手機儀表板專用的緊湊時間格式（保證單行絕不跨行）
    */
-  function getTransitTheme(method, customMethod) {
-    const m = method || '地鐵/捷運';
-    const map = {
-      '走路': { icon: '🚶', label: '步行移動', gmode: 'walking', railStyle: 'dashed', grad: 'linear-gradient(135deg,#10b981,#059669)', accent: '#059669', soft: '#ecfdf5', border: '#a7f3d0', text: '#065f46' },
-      '自駕': { icon: '🚗', label: '自駕開車', gmode: 'driving', railStyle: 'solid', grad: 'linear-gradient(135deg,#f97316,#ea580c)', accent: '#ea580c', soft: '#fff7ed', border: '#fed7aa', text: '#9a3412' },
-      '地鐵/捷運': { icon: '🚇', label: '地鐵 / 捷運', gmode: 'transit', railStyle: 'solid', grad: 'linear-gradient(135deg,#2563eb,#1d4ed8)', accent: '#2563eb', soft: '#eff6ff', border: '#bfdbfe', text: '#1e3a8a' },
-      '公車/客運': { icon: '🚌', label: '公車 / 客運', gmode: 'transit', railStyle: 'solid', grad: 'linear-gradient(135deg,#0d9488,#0f766e)', accent: '#0d9488', soft: '#f0fdfa', border: '#99f6e4', text: '#115e59' },
-      '計程車': { icon: '🚕', label: '計程車 / 包車', gmode: 'driving', railStyle: 'solid', grad: 'linear-gradient(135deg,#d97706,#b45309)', accent: '#d97706', soft: '#fffbeb', border: '#fde68a', text: '#78350f' },
-      '高鐵/新幹線': { icon: '🚄', label: '高鐵 / 新幹線', gmode: 'transit', railStyle: 'solid', grad: 'linear-gradient(135deg,#7c3aed,#6d28d9)', accent: '#7c3aed', soft: '#f5f3ff', border: '#ddd6fe', text: '#4c1d95' },
-      '台鐵/火車': { icon: '🚂', label: '鐵路 / 火車', gmode: 'transit', railStyle: 'solid', grad: 'linear-gradient(135deg,#4f46e5,#4338ca)', accent: '#4f46e5', soft: '#eef2ff', border: '#c7d2fe', text: '#312e81' },
-      '飛機': { icon: '✈️', label: '搭機移動', gmode: 'transit', railStyle: 'dashed', grad: 'linear-gradient(135deg,#0284c7,#0369a1)', accent: '#0284c7', soft: '#f0f9ff', border: '#bae6fd', text: '#0c4a6e' },
-      '渡輪': { icon: '🚢', label: '渡輪 / 船班', gmode: 'transit', railStyle: 'dashed', grad: 'linear-gradient(135deg,#0891b2,#0e7490)', accent: '#0891b2', soft: '#ecfeff', border: '#a5f3fc', text: '#164e63' }
-    };
-    if (map[m]) return map[m];
-    return {
-      icon: '📍',
-      label: (m === '自訂' && customMethod) ? customMethod : m,
-      gmode: 'transit',
-      railStyle: 'solid',
-      grad: 'linear-gradient(135deg,#ec4899,#be185d)',
-      accent: '#db2777',
-      soft: '#fdf2f8',
-      border: '#fbcfe8',
-      text: '#831843'
-    };
+  function formatDurationCompact(val) {
+    const m = parseInt(val, 10);
+    if (isNaN(m) || m <= 0) return '0分';
+    if (m < 60) return `${m}分`;
+    const h = Math.floor(m / 60);
+    const rm = m % 60;
+    return rm > 0 ? `${h}h ${rm}m` : `${h}小時`;
   }
 
   /**
-   * 萃取景點乾淨的導航查詢字詞（優先抓取網址經緯度，否則組合景點名與目的地）
+   * PDF 專用網址清除器：徹底隱藏所有 http/https/www/短網址與殘留空白標籤
    */
-  function extractPlaceQuery(item, destination) {
-    if (!item) return destination || '';
-    if (item.map && typeof item.map === 'string') {
-      const coordMatch = item.map.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/);
-      if (coordMatch) return `${coordMatch[1]},${coordMatch[2]}`;
+  function stripUrls(str) {
+    if (str === null || str === undefined) return '';
+    let s = String(str);
+    // 移除 http(s)://、www. 與常見地圖/縮址連結，遇到空白或中文標點即止，避免誤刪中文內容
+    s = s.replace(/(?:https?:\/\/|www\.)[^\s<>"'）)】》」』，。；、]+/gi, '');
+    s = s.replace(/\b(?:maps\.app\.goo\.gl|goo\.gl\/maps|g\.page|bit\.ly|tinyurl\.com|reurl\.cc)\/[^\s<>"'）)】》」』，。；、]+/gi, '');
+    // 移除網址被刪掉後殘留的空括號
+    s = s.replace(/[（(\[【]\s*[）)\]】]/g, '');
+    // 逐行整理：清掉只剩「地圖：」「網址：」等空標籤的行，保留原有換行結構
+    const lines = s.split(/\r?\n/).map(line => {
+      let l = line.replace(/\s{2,}/g, ' ').trim();
+      if (/^(?:google\s*maps?|maps?|url|link|web|官網|網站|網址|連結|地圖|導航|食記|參考|菜單|訂位|預約)?\s*[:：\-—–|｜•·,，。、]*$/i.test(l)) {
+        return '';
+      }
+      l = l.replace(/(?:google\s*maps?|maps?|url|link|官網|網站|網址|連結|地圖|導航)\s*[:：]\s*$/i, '').trim();
+      l = l.replace(/^[:：\-—–|｜,，、]+\s*/, '').replace(/\s*[\-—–|｜,，、]+$/, '').trim();
+      return l;
+    }).filter(Boolean);
+    return lines.join('\n');
+  }
+
+  /**
+   * 去除網址並安全轉為保留換行的 HTML
+   */
+  function nl2brClean(str) {
+    const cleaned = stripUrls(str);
+    if (!cleaned) return '';
+    return esc(cleaned).replace(/\n/g, '<br>');
+  }
+
+  /**
+   * PDF 常用會話離線備用字典（與主程式同步，零侵入讀取）
+   */
+  const PDF_PHRASES = {
+    'ja-JP': {
+      dining: [
+        { zh: '不好意思，請問有中文或英文菜單嗎？', target: 'すみません、中国語か英語のメニューはありますか？', romaji: 'Sumimasen, chuugokugo ka eigo no menyuu wa arimasu ka?' },
+        { zh: '我要點這個，請給我一份。', target: 'これを一つお願いします。', romaji: 'Kore wo hitotsu onegaishimasu.' },
+        { zh: '請問這道菜有含牛肉嗎？', target: 'これに牛肉は入っていますか？', romaji: 'Kore ni gyuuniku wa haitte imasu ka?' },
+        { zh: '請給我冰水，謝謝。', target: 'お水をいただけますか？', romaji: 'Omizu wo itadakemasu ka?' },
+        { zh: '不好意思，我要結帳。', target: 'すみません、お会計をお願いします。', romaji: 'Sumimasen, okaikei wo onegaishimasu.' },
+        { zh: '請問可以刷信用卡嗎？', target: 'クレジットカードは使えますか？', romaji: 'Kurejitto kaado wa tsukaemasu ka?' }
+      ],
+      shopping: [
+        { zh: '請問這個多少錢？', target: 'これはいくらですか？', romaji: 'Kore wa ikura desu ka?' },
+        { zh: '請問有新的庫存嗎？', target: '新しい在庫はありますか？', romaji: 'Atarashii zaiko wa arimasu ka?' },
+        { zh: '請問這裡可以辦理退稅（免稅）嗎？', target: '免税（めんぜい）はできますか？', romaji: 'Menzei wa dekimasu ka?' },
+        { zh: '請問這個可以試穿嗎？', target: '試着（しちゃく）してもいいですか？', romaji: 'Shichaku shitemo ii desu ka?' },
+        { zh: '不用袋子，謝謝。', target: '袋は結構です。', romaji: 'Fukuro wa kekkou desu.' }
+      ],
+      transport: [
+        { zh: '請問車站在哪裡？', target: '駅はどこですか？', romaji: 'Eki wa doko desu ka?' },
+        { zh: '請載我到這個地址，謝謝。', target: 'この住所までお願いします。', romaji: 'Kono juusho made onegaishimasu.' },
+        { zh: '請問這班車會到這個地方嗎？', target: 'この電車はここに行きますか？', romaji: 'Kono densha wa koko ni ikimasu ka?' },
+        { zh: '我要在這裡下車。', target: 'ここで降ります。', romaji: 'Koko de orimasu.' }
+      ],
+      hotel: [
+        { zh: '您好，我要辦理入住 (Check-in)。', target: 'チェックインをお願いします。', romaji: 'Chekku-in wo onegaishimasu.' },
+        { zh: '請問可以先寄放行李嗎？', target: '荷物を預かってもらえますか？', romaji: 'Nimotsu wo azukatte moraemasu ka?' },
+        { zh: '請問早餐是幾點開始？', target: '朝食は何時からですか？', romaji: 'Choushoku wa nanji kara desu ka?' },
+        { zh: '我要辦理退房 (Check-out)。', target: 'チェックアウトをお願いします。', romaji: 'Chekku-auto wo onegaishimasu.' }
+      ],
+      emergency: [
+        { zh: '不好意思，請問洗手間在哪裡？', target: 'すみません、お手洗いはどこですか？', romaji: 'Sumimasen, otearai wa doko desu ka?' },
+        { zh: '請幫幫我！我遇到麻煩了。', target: '助けてください！困っています。', romaji: 'Tasukete kudasai! Komatte imasu.' },
+        { zh: '我的護照弄丟了。', target: 'パスポートをなくしました。', romaji: 'Pasupooto wo nakushimashita.' },
+        { zh: '我身體不舒服，需要去醫院。', target: '具合が悪いです。病院へ行きたいです。', romaji: 'Guai ga warui desu. Byouin e ikitai desu.' },
+        { zh: '非常謝謝您的幫忙！', target: '本当にありがとうございます！', romaji: 'Hontou ni arigatou gozaimasu!' }
+      ]
+    },
+    'ko-KR': {
+      dining: [
+        { zh: '不好意思，請問有中文或英文菜單嗎？', target: '저기요, 중국어 또는 영어 메뉴판 있나요?', romaji: 'Jeogiyo, jung-gugeo ttoneun yeongeo menyupan innayo?' },
+        { zh: '我要點這個，請給我一份。', target: '이거 하나 주세요.', romaji: 'Igeo hana juseyo.' },
+        { zh: '這個請不要做太辣。', target: '안 맵게 해주세요.', romaji: 'An maepge haejuseyo.' },
+        { zh: '請給我水，謝謝。', target: '물 좀 주세요.', romaji: 'Mul jom juseyo.' },
+        { zh: '不好意思，我要結帳。', target: '계산해 주세요.', romaji: 'Gyesanhae juseyo.' },
+        { zh: '請問可以刷卡嗎？', target: '카드 결제 되나요?', romaji: 'Kadeu gyeolje doenayo?' }
+      ],
+      shopping: [
+        { zh: '請問這個多少錢？', target: '이거 얼마예요?', romaji: 'Igeo eolmayeyo?' },
+        { zh: '請問有新的商品嗎？', target: '새 상품 있나요?', romaji: 'Sae sangpum innayo?' },
+        { zh: '請問可以現場退稅嗎？', target: '택스 리펀(세금 환급) 되나요?', romaji: 'Taekseu ripeon doenayo?' },
+        { zh: '請問可以試穿嗎？', target: '입어 봐도 되나요?', romaji: 'Ibeo bwado doenayo?' },
+        { zh: '不用袋子，謝謝。', target: '봉투는 필요 없어요.', romaji: 'Bongtuneun piryo eopseoyo.' }
+      ],
+      transport: [
+        { zh: '請問地鐵站在哪裡？', target: '지하철역이 어디예요?', romaji: 'Jihacheol-yeogi eodiyeyo?' },
+        { zh: '請載我到這個地址，謝謝。', target: '이 주소로 가 주세요.', romaji: 'I jusoro ga juseyo.' },
+        { zh: '請在這裡讓我下車。', target: '여기서 내려 주세요.', romaji: 'Yeogiseo naeryeo juseyo.' }
+      ],
+      hotel: [
+        { zh: '您好，我要辦理入住 (Check-in)。', target: '체크인 부탁합니다.', romaji: 'Chekeu-in butakamnida.' },
+        { zh: '請問可以寄放行李嗎？', target: '짐 좀 맡아 주시겠어요?', romaji: 'Jim jom mata jusigesseoyo?' },
+        { zh: '請問 Wi-Fi 密碼是什麼？', target: '와이파이 비밀번호가 뭐예요?', romaji: 'Waipai bimilbeonhoga mwoyeyo?' }
+      ],
+      emergency: [
+        { zh: '請問洗手間在哪裡？', target: '화장실이 어디예요?', romaji: 'Hwajangsil-i eodiyeyo?' },
+        { zh: '請幫幫我！', target: '도와주세요!', romaji: 'Dowajuseyo!' },
+        { zh: '我的護照弄丟了。', target: '여권을 잃어버렸어요.', romaji: 'Yeogwoneul ireobeoryeosseoyo.' },
+        { zh: '非常謝謝您！', target: '정말 감사합니다!', romaji: 'Jeongmal gamsahamnida!' }
+      ]
+    },
+    'th-TH': {
+      dining: [
+        { zh: '請問有英文或圖片菜單嗎？', target: 'มีเมนูภาษาอังกฤษไหมครับ/ค่ะ', romaji: 'Mee menu pha-sa ang-krit mai khrap/kha?' },
+        { zh: '我要點這個。', target: 'เอาอันนี้ครับ/ค่ะ', romaji: 'Ao an-nee khrap/kha.' },
+        { zh: '請不要加辣。', target: 'ไม่เผ็ดนะครับ/ค่ะ', romaji: 'Mai phet na khrap/kha.' },
+        { zh: '我要結帳，謝謝。', target: 'เก็บเงินด้วยครับ/ค่ะ', romaji: 'Kep ngoen duai khrap/kha.' }
+      ],
+      shopping: [
+        { zh: '請問這個多少錢？', target: 'อันนี้เท่าไหร่ครับ/ค่ะ', romaji: 'An-nee thao-rai khrap/kha?' },
+        { zh: '可以算便宜一點嗎？', target: 'ลดหน่อยได้ไหมครับ/ค่ะ', romaji: 'Lot noi dai mai khrap/kha?' },
+        { zh: '請問可以退稅嗎 (VAT Refund)？', target: 'ขอคืนภาษีได้ไหมครับ/ค่ะ', romaji: 'Kho khuen pha-see dai mai khrap/kha?' }
+      ],
+      transport: [
+        { zh: '請載我到這個地方。', target: 'ไปที่นี่ครับ/ค่ะ', romaji: 'Pai thee-nee khrap/kha.' },
+        { zh: '請跳錶計費 (By Meter)。', target: 'กดมิเตอร์นะครับ/ค่ะ', romaji: 'Kot mi-toe na khrap/kha.' },
+        { zh: '請在這裡停車。', target: 'จอดตรงนี้ครับ/ค่ะ', romaji: 'Chot trong-nee khrap/kha.' }
+      ],
+      hotel: [
+        { zh: '我要辦理入住 Check-in。', target: 'มาเช็คอินครับ/ค่ะ', romaji: 'Ma check-in khrap/kha.' },
+        { zh: '請問可以寄放行李嗎？', target: 'ฝากกระเป๋าได้ไหมครับ/ค่ะ', romaji: 'Fak kra-pao dai mai khrap/kha?' }
+      ],
+      emergency: [
+        { zh: '請問洗手間在哪裡？', target: 'ห้องน้ำอยู่ที่ไหนครับ/ค่ะ', romaji: 'Hong-nam yoo thee-nai khrap/kha?' },
+        { zh: '請幫幫我！', target: 'ช่วยด้วยครับ/ค่ะ!', romaji: 'Chuai duai khrap/kha!' },
+        { zh: '謝謝您！', target: 'ขอบคุณมากครับ/ค่ะ', romaji: 'Khop-khun mak khrap/kha.' }
+      ]
+    },
+    'en-US': {
+      dining: [
+        { zh: '請問有英文或圖片菜單嗎？', target: 'Excuse me, do you have an English menu?', romaji: '' },
+        { zh: '我要點這個，謝謝。', target: 'I would like to order this one, please.', romaji: '' },
+        { zh: '請問這道菜含有牛肉或堅果嗎？', target: 'Does this dish contain beef or nuts?', romaji: '' },
+        { zh: '不好意思，我要結帳。', target: 'Excuse me, could we have the check, please?', romaji: '' },
+        { zh: '請問可以刷信用卡嗎？', target: 'Do you accept credit cards?', romaji: '' }
+      ],
+      shopping: [
+        { zh: '請問這個多少錢？', target: 'How much is this?', romaji: '' },
+        { zh: '請問這個可以退稅嗎？', target: 'Can I get a tax refund for this?', romaji: '' },
+        { zh: '請問我可以試穿嗎？', target: 'May I try this on?', romaji: '' },
+        { zh: '請問有新的庫存嗎？', target: 'Do you have a new one in stock?', romaji: '' }
+      ],
+      transport: [
+        { zh: '請問最近的車站在哪裡？', target: 'Where is the nearest station?', romaji: '' },
+        { zh: '請載我到這個地址，謝謝。', target: 'Please take me to this address.', romaji: '' },
+        { zh: '請問這班車有開往這裡嗎？', target: 'Does this train/bus go to this place?', romaji: '' }
+      ],
+      hotel: [
+        { zh: '您好，我要辦理入住 (Check-in)。', target: 'Hi, I would like to check in, please.', romaji: '' },
+        { zh: '請問我們可以先寄放行李嗎？', target: 'Could we leave our luggage here for a while?', romaji: '' },
+        { zh: '請問早餐是幾點供應？', target: 'What time is breakfast served?', romaji: '' }
+      ],
+      emergency: [
+        { zh: '不好意思，請問洗手間在哪裡？', target: 'Excuse me, where is the restroom?', romaji: '' },
+        { zh: '請幫幫我，我弄丟了護照。', target: 'Please help me, I lost my passport.', romaji: '' },
+        { zh: '我需要看醫生。', target: "I don't feel well. I need to see a doctor.", romaji: '' }
+      ]
+    },
+    'vi-VN': {
+      dining: [
+        { zh: '我要點這個，謝謝。', target: 'Cho tôi gọi món này.', romaji: 'Cho toi goi mon nay.' },
+        { zh: '請不要加香菜。', target: 'Đừng cho rau mùi nhé.', romaji: 'Dung cho rau mui nhe.' },
+        { zh: '我要結帳，謝謝。', target: 'Cho tôi tính tiền.', romaji: 'Cho toi tinh tien.' }
+      ],
+      shopping: [
+        { zh: '請問這個多少錢？', target: 'Cái này bao nhiêu tiền?', romaji: 'Cai nay bao nhieu tien?' },
+        { zh: '可以算便宜一點嗎？', target: 'Bớt một chút được không?', romaji: 'Bot mot chut duoc khong?' }
+      ],
+      transport: [
+        { zh: '請載我到這個地址。', target: 'Cho tôi đến địa chỉ này.', romaji: 'Cho toi den dia chi nay.' }
+      ],
+      hotel: [
+        { zh: '我要辦理入住 Check-in。', target: 'Tôi muốn nhận phòng.', romaji: 'Toi muon nhan phong.' },
+        { zh: '可以寄放行李嗎？', target: 'Tôi gửi hành lý ở đây được không?', romaji: 'Toi gui hanh ly o day duoc khong?' }
+      ],
+      emergency: [
+        { zh: '請問洗手間在哪裡？', target: 'Nhà vệ sinh ở đâu vậy?', romaji: 'Nha ve sinh o dau vay?' },
+        { zh: '謝謝您！', target: 'Cảm ơn rất nhiều!', romaji: 'Cam on rat nhieu!' }
+      ]
+    },
+    'fr-FR': {
+      dining: [
+        { zh: '您好，請問有英文菜單嗎？', target: 'Bonjour, avez-vous un menu en anglais ?', romaji: 'Bon-zhoor, a-vay voo un me-nu en an-glay?' },
+        { zh: '我要點這個，謝謝。', target: "Je voudrais ceci, s'il vous plaît.", romaji: 'Zhe voo-dray se-see, seel voo play.' },
+        { zh: '不好意思，我要結帳。', target: "L'addition, s'il vous plaît.", romaji: 'La-dee-syon, seel voo play.' }
+      ],
+      shopping: [
+        { zh: '請問這個多少錢？', target: 'Combien ça coûte ?', romaji: 'Kom-byan sa koot?' },
+        { zh: '請問可以辦理退稅嗎？', target: 'Est-ce que je peux avoir la détaxe ?', romaji: 'Es-ke zhe peu a-vwar la day-taks?' }
+      ],
+      transport: [
+        { zh: '請問地鐵站在哪裡？', target: 'Où est la station de métro ?', romaji: 'Oo ay la sta-syon de may-tro?' }
+      ],
+      hotel: [
+        { zh: '您好，我要辦理入住。', target: "Bonjour, j'ai une réservation.", romaji: 'Bon-zhoor, zhay uen ray-zer-va-syon.' }
+      ],
+      emergency: [
+        { zh: '請問洗手間在哪裡？', target: 'Excusez-moi, où sont les toilettes ?', romaji: 'Eks-ku-zay mwa, oo son lay twa-let?' },
+        { zh: '非常謝謝您！', target: 'Merci beaucoup !', romaji: 'Mer-see bo-koo!' }
+      ]
     }
-    const act = (item.activity || '').replace(/[\u{1F300}-\u{1FAFF}]/gu, '').trim();
-    const dest = (destination || '').trim();
-    if (!act) return dest;
-    if (dest && dest.length <= 12 && !act.includes(dest)) {
-      return `${dest} ${act}`;
-    }
-    return act;
-  }
-
-  /**
-   * 產生安全的外開 Google Maps 路線導航網址（直接另開原生 App／分頁，絕不內嵌當機）
-   */
-  function buildMapsDirUrl(fromItem, toItem, method, destination) {
-    const origin = extractPlaceQuery(fromItem, destination);
-    const dest = extractPlaceQuery(toItem, destination);
-    const theme = getTransitTheme(method);
-    return `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(origin)}&destination=${encodeURIComponent(dest)}&travelmode=${encodeURIComponent(theme.gmode)}`;
-  }
-
-  // ==========================================================================
-  // 3. 獨立外掛樣式注入 (完全 Scoped，不干擾主頁面樣式)
-  // ==========================================================================
-  function injectStyles() {
-    if (document.getElementById('stp-plugin-styles')) return;
-    const style = document.createElement('style');
-    style.id = 'stp-plugin-styles';
-    style.textContent = `
-      #stp-plugin-root {
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang TC", "Microsoft JhengHei", sans-serif;
-        color: #1f2937;
-      }
-      /* 底部左下懸浮膠囊工具列 */
-      .stp-dock {
-        position: fixed;
-        left: 10px;
-        bottom: 16px;
-        z-index: 160;
-        display: flex;
-        align-items: center;
-        gap: 4px;
-        padding: 5px 7px;
-        background: rgba(17, 24, 39, 0.88);
-        backdrop-filter: blur(12px);
-        -webkit-backdrop-filter: blur(12px);
-        border: 1px solid rgba(255, 255, 255, 0.16);
-        border-radius: 999px;
-        box-shadow: 0 10px 28px rgba(0, 0, 0, 0.25);
-        transition: opacity 0.22s ease, transform 0.22s ease;
-      }
-      .stp-dock.stp-hidden {
-        opacity: 0;
-        pointer-events: none;
-        transform: translateY(14px);
-      }
-      .stp-dock-btn {
-        position: relative;
-        height: 34px;
-        min-width: 34px;
-        padding: 0 8px;
-        border: none;
-        border-radius: 999px;
-        background: rgba(255, 255, 255, 0.11);
-        color: #ffffff;
-        font-size: 13px;
-        font-weight: 800;
-        cursor: pointer;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        gap: 4px;
-        transition: background 0.15s ease, transform 0.12s ease, opacity 0.15s ease;
-        -webkit-tap-highlight-color: transparent;
-        white-space: nowrap;
-      }
-      .stp-dock-btn:hover:not(:disabled) {
-        background: rgba(255, 255, 255, 0.24);
-      }
-      .stp-dock-btn:active:not(:disabled) {
-        transform: scale(0.92);
-      }
-      .stp-dock-btn:disabled {
-        opacity: 0.32;
-        cursor: not-allowed;
-      }
-      .stp-dock-divider {
-        width: 1px;
-        height: 20px;
-        background: rgba(255, 255, 255, 0.2);
-        margin: 0 1px;
-      }
-      .stp-badge {
-        font-size: 10px;
-        background: rgba(255, 255, 255, 0.22);
-        color: #fef08a;
-        padding: 0 5px;
-        border-radius: 999px;
-        line-height: 15px;
-      }
+  };
+// ... existing code ...
       .stp-btn-label {
         display: none;
       }
@@ -378,190 +255,27 @@
         .stp-dock { left: 20px; bottom: 22px; padding: 7px 10px; gap: 6px; }
         .stp-dock-btn { height: 36px; min-width: 36px; padding: 0 10px; }
       }
-      .stp-dock.stp-hidden {
-        opacity: 0;
-        pointer-events: none;
-        transform: translateY(14px);
-      }
-      .stp-dock-btn {
-        position: relative;
-        height: 36px;
-        min-width: 36px;
-        padding: 0 10px;
-        border: none;
-        border-radius: 999px;
-        background: rgba(255, 255, 255, 0.11);
-        color: #ffffff;
-        font-size: 13px;
-        font-weight: 800;
-        cursor: pointer;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        gap: 4px;
-        transition: background 0.15s ease, transform 0.12s ease, opacity 0.15s ease;
-        -webkit-tap-highlight-color: transparent;
-        white-space: nowrap;
-      }
-      .stp-dock-btn:hover:not(:disabled) {
-        background: rgba(255, 255, 255, 0.24);
-      }
-      .stp-dock-btn:active:not(:disabled) {
-        transform: scale(0.92);
-      }
-      .stp-dock-btn:disabled {
-        opacity: 0.32;
-        cursor: not-allowed;
-      }
-      .stp-dock-divider {
-        width: 1px;
-        height: 20px;
-        background: rgba(255, 255, 255, 0.2);
-        margin: 0 1px;
-      }
-      .stp-badge {
-        font-size: 10px;
-        background: rgba(255, 255, 255, 0.22);
-        color: #fef08a;
-        padding: 0 5px;
-        border-radius: 999px;
-        line-height: 15px;
-      }
-      .stp-btn-label {
-        display: none;
-      }
-      @media (min-width: 640px) {
-        .stp-btn-label { display: inline; }
-        .stp-dock { left: 20px; bottom: 22px; padding: 7px 10px; }
-      }
 
       /* 右下回頂部浮動按鈕 */
-      .stp-top-btn {
-        position: fixed;
-        right: 18px;
-        bottom: 20px;
-        z-index: 155;
-        width: 44px;
-        height: 44px;
-        border-radius: 999px;
-        border: 1px solid rgba(0, 0, 0, 0.08);
-        background: rgba(255, 255, 255, 0.92);
-        backdrop-filter: blur(8px);
-        color: #1f2937;
-        font-size: 18px;
-        font-weight: 900;
-        cursor: pointer;
-        box-shadow: 0 6px 20px rgba(0, 0, 0, 0.16);
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        opacity: 0;
-        pointer-events: none;
-        transform: translateY(12px);
-        transition: all 0.22s ease;
-      }
-      .stp-top-btn.stp-visible {
-        opacity: 1;
-        pointer-events: auto;
-        transform: translateY(0);
-      }
-      .stp-top-btn.stp-raised {
-        bottom: 94px;
-      }
-      .stp-top-btn:hover {
-        background: #ffffff;
-        transform: translateY(-2px);
-      }
-
-      /* 底部提示與誤刪急救 Toast */
-      .stp-toast {
-        position: fixed;
-        left: 50%;
-        bottom: 74px;
-        transform: translateX(-50%) translateY(16px);
-        z-index: 980;
-        background: #111827;
-        color: #ffffff;
-        padding: 10px 16px;
-        border-radius: 14px;
-        box-shadow: 0 12px 30px rgba(0, 0, 0, 0.3);
-        border: 1px solid rgba(255, 255, 255, 0.15);
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        font-size: 13px;
-        font-weight: 800;
-        max-width: calc(100vw - 28px);
-        opacity: 0;
-        pointer-events: none;
-        transition: opacity 0.2s ease, transform 0.2s ease;
-      }
-      .stp-toast.stp-show {
-        opacity: 1;
-        pointer-events: auto;
-        transform: translateX(-50%) translateY(0);
-      }
-      .stp-toast-undo {
-        background: #f59e0b;
-        color: #111827;
-        border: none;
-        border-radius: 9px;
-        padding: 5px 11px;
-        font-size: 12px;
-        font-weight: 900;
-        cursor: pointer;
-        white-space: nowrap;
-        flex-shrink: 0;
-      }
-      .stp-toast-undo:hover { background: #fbbf24; }
-
-      /* 獨立 Modal 遮罩與視窗 */
-      .stp-backdrop {
-        position: fixed;
-        inset: 0;
-        z-index: 940;
-        background: rgba(15, 23, 42, 0.62);
-        backdrop-filter: blur(4px);
-        -webkit-backdrop-filter: blur(4px);
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        padding: 14px;
-        overscroll-behavior: contain;
-        touch-action: none;
-      }
-      .stp-modal {
-        background: #ffffff;
-        width: 100%;
-        max-width: 500px;
-        max-height: 86vh;
-        border-radius: 22px;
-        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.32);
-        overflow: hidden;
-        display: flex;
-        flex-direction: column;
-        animation: stpPop 0.2s cubic-bezier(0.18, 0.89, 0.32, 1.2) forwards;
-      }
-      @keyframes stpPop {
-        from { opacity: 0; transform: scale(0.95) translateY(8px); }
-        to { opacity: 1; transform: scale(1) translateY(0); }
-      }
+// ... existing code ...
       .stp-modal-head {
-        padding: 15px 18px;
+        padding: 14px 16px;
         color: #ffffff;
         background: var(--theme-color, #e91e63);
         display: flex;
         align-items: center;
         justify-content: space-between;
+        gap: 10px;
         flex-shrink: 0;
       }
       .stp-modal-title {
-        font-size: 16px;
+        font-size: 15.5px;
         font-weight: 900;
         display: flex;
         align-items: center;
-        gap: 8px;
+        gap: 6px;
         margin: 0;
+        line-height: 1.25;
       }
       .stp-close-btn {
         background: rgba(255, 255, 255, 0.2);
@@ -576,10 +290,11 @@
         display: flex;
         align-items: center;
         justify-content: center;
+        flex-shrink: 0;
       }
       .stp-close-btn:hover { background: rgba(255, 255, 255, 0.32); }
       .stp-modal-body {
-        padding: 16px;
+        padding: 14px;
         overflow-y: auto;
         -webkit-overflow-scrolling: touch;
         overscroll-behavior: contain;
@@ -587,57 +302,12 @@
         background: #f8fafc;
         flex: 1;
       }
-      .stp-filter-row {
-        display: flex;
-        gap: 6px;
-        overflow-x: auto;
-        padding: 10px 0 2px;
-        scrollbar-width: none;
-        -ms-overflow-style: none;
+      @media (min-width: 640px) {
+        .stp-modal-head { padding: 15px 18px; }
+        .stp-modal-title { font-size: 16px; }
+        .stp-modal-body { padding: 16px; }
       }
-      .stp-filter-row::-webkit-scrollbar {
-        display: none;
-      }
-      .stp-filter-row .stp-pill {
-        flex-shrink: 0;
-        white-space: nowrap;
-        padding: 5px 10px;
-        font-size: 11px;
-      }
-      .stp-input {
-        width: 100%;
-        box-sizing: border-box;
-        border: 1.5px solid #cbd5e1;
-        border-radius: 12px;
-        padding: 10px 13px;
-        font-size: 15px;
-        font-weight: 700;
-        color: #111827;
-        background: #ffffff;
-        outline: none;
-      }
-      .stp-input:focus {
-        border-color: var(--theme-color, #e91e63);
-      }
-
-      /* 搜尋結果項目 */
-      .stp-search-item {
-        background: #ffffff;
-        border: 1px solid #e2e8f0;
-        border-radius: 14px;
-        padding: 11px 13px;
-        margin-bottom: 8px;
-        cursor: pointer;
-        transition: all 0.15s ease;
-        display: flex;
-        flex-direction: column;
-        gap: 3px;
-      }
-      .stp-search-item:hover {
-        border-color: var(--theme-color, #e91e63);
-        transform: translateY(-1px);
-        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.06);
-      }
+// ... existing code ...
       .stp-search-meta {
         font-size: 11px;
         font-weight: 800;
@@ -645,170 +315,41 @@
         display: flex;
         align-items: center;
         justify-content: space-between;
+        gap: 8px;
       }
-      .stp-search-title {
-        font-size: 14px;
-        font-weight: 900;
-        color: #111827;
+      .stp-search-meta span {
+        white-space: nowrap;
       }
-      .stp-search-sub {
-        font-size: 12px;
-        font-weight: 600;
-        color: #475569;
-        line-height: 1.4;
+      .stp-search-meta span:first-child {
+        overflow: hidden;
+        text-overflow: ellipsis;
       }
-      .stp-hl {
-        background: #fef08a;
-        color: #854d0e;
-        padding: 0 2px;
-        border-radius: 3px;
-      }
-
-      /* 匯率計算機樣式 */
-      .stp-pill-row {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 6px;
-        margin-bottom: 12px;
-      }
-      .stp-pill {
-        border: 1.5px solid #e2e8f0;
-        background: #ffffff;
-        color: #334155;
-        padding: 6px 10px;
-        border-radius: 10px;
-        font-size: 12px;
-        font-weight: 800;
-        cursor: pointer;
-        transition: all 0.15s ease;
-      }
-      .stp-pill.stp-active {
-        background: var(--theme-color, #e91e63);
-        border-color: var(--theme-color, #e91e63);
-        color: #ffffff;
-      }
-      .stp-calc-result-box {
-        background: linear-gradient(135deg, #0f172a, #1e293b);
-        color: #ffffff;
-        border-radius: 16px;
-        padding: 16px;
-        margin-top: 12px;
-      }
-      .stp-calc-twd {
-        font-size: 32px;
-        font-weight: 900;
-        letter-spacing: -0.5px;
-        color: #fde047;
-        margin: 2px 0;
-      }
+// ... existing code ...
       .stp-calc-sub {
         font-size: 12px;
         color: #cbd5e1;
         font-weight: 700;
+        line-height: 1.5;
+      }
+      .stp-calc-extra-line {
+        font-size: 12px;
+        color: #93c5fd;
+        font-weight: 700;
+        line-height: 1.5;
+        margin-top: 4px;
       }
 
       /* 速抄卡樣式 */
-      .stp-copy-group {
-        margin-bottom: 14px;
-      }
-      .stp-copy-group-title {
-        font-size: 12px;
-        font-weight: 900;
-        color: #475569;
-        margin-bottom: 7px;
-        display: flex;
-        align-items: center;
-        gap: 5px;
-      }
-      .stp-copy-card {
-        background: #ffffff;
-        border: 1px solid #e2e8f0;
-        border-radius: 13px;
-        padding: 10px 12px;
-        margin-bottom: 7px;
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 10px;
-      }
-      .stp-copy-info {
-        min-width: 0;
-        flex: 1;
-      }
-      .stp-copy-lbl {
-        font-size: 10px;
-        font-weight: 800;
-        color: #64748b;
-      }
-      .stp-copy-val {
-        font-size: 13px;
-        font-weight: 800;
-        color: #0f172a;
-        word-break: break-word;
-        margin-top: 2px;
-      }
-      .stp-copy-btn {
-        background: #eff6ff;
-        color: #1d4ed8;
-        border: 1px solid #bfdbfe;
-        border-radius: 10px;
-        padding: 7px 11px;
-        font-size: 12px;
-        font-weight: 800;
-        cursor: pointer;
-        flex-shrink: 0;
-        white-space: nowrap;
-      }
-      .stp-copy-btn:hover { background: #dbeafe; }
-
-      /* ====================================================================
-       * 方案 C-1：原本時間軸點對點交通膠囊非侵入式純 CSS 美化
-       * ==================================================================== */
-      #app .group > div[class*="h-[30px]"] {
-        height: 46px !important;
-        margin: 2px 0 !important;
-      }
-      /* 連接時間軸與交通膠囊的虛線軌道 */
-      #app .group > div[class*="h-[30px]"]::before {
-        content: "";
-        position: absolute;
-        left: -22px;
-        top: 50%;
-        width: 28px;
-        border-top: 2px dashed rgba(148, 163, 184, 0.55);
-        pointer-events: none;
-      }
-      /* 時間軸上的小型節點圓點 */
-      #app .group > div[class*="h-[30px]"]::after {
-        content: "";
-        position: absolute;
-        left: -22px;
-        top: 50%;
-        width: 9px;
-        height: 9px;
-        border-radius: 999px;
-        background: #ffffff;
-        border: 2px solid var(--theme-color, #3b82f6);
-        transform: translate(-50%, -50%);
-        box-shadow: 0 1px 4px rgba(0, 0, 0, 0.14);
-        pointer-events: none;
-      }
-      @media (min-width: 768px) {
-        #app .group > div[class*="h-[30px]"]::before {
-          left: -32px;
-          width: 38px;
-        }
-        #app .group > div[class*="h-[30px]"]::after {
-          left: -32px;
-        }
-      }
-      /* 交通膠囊本體升級：移至卡片左緣對齊不切邊、統一立體票卡感 */
+// ... existing code ...
+      /* 交通膠囊本體升級：移至卡片左緣對齊不切邊、統一立體票卡感，強制單行不跨行 */
       #app .group > div[class*="h-[30px]"] > div[class*="rounded-full"] {
         left: 6px !important;
         transform: none !important;
         cursor: pointer !important;
-        padding: 5px 12px !important;
-        gap: 5px !important;
+        padding: 5px 11px !important;
+        gap: 4px !important;
+        white-space: nowrap !important;
+        max-width: calc(100% - 12px) !important;
         box-shadow: 0 3px 12px rgba(15, 23, 42, 0.08) !important;
         transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease !important;
       }
@@ -820,7 +361,7 @@
         display: none !important;
       }
       #app .group > div[class*="h-[30px]"] > div[class*="rounded-full"].theme-bg::after {
-        content: "· 轉乘指引 ▸";
+        content: "· 轉乘 ▸";
         font-size: 10px;
         font-weight: 800;
         opacity: 0.92;
@@ -832,15 +373,23 @@
         color: #334155 !important;
       }
       #app .group > div[class*="h-[30px]"] > div[class*="rounded-full"].bg-white::after {
-        content: "· 票卡導航 ▸";
+        content: "· 票卡 ▸";
         font-size: 10px;
         font-weight: 800;
         color: #3b82f6;
         margin-left: 2px;
       }
+      @media (min-width: 640px) {
+        #app .group > div[class*="h-[30px]"] > div[class*="rounded-full"].theme-bg::after {
+          content: "· 轉乘指引 ▸";
+        }
+        #app .group > div[class*="h-[30px]"] > div[class*="rounded-full"].bg-white::after {
+          content: "· 票卡導航 ▸";
+        }
+      }
 
       /* ====================================================================
-       * 方案 C-2：🚆 日系乘換案內風「點對點轉乘票卡」樣式
+       * 方案 C-2：🚆 日系乘換案內風「點對點轉乘票卡」樣式（手機寬度最佳化）
        * ==================================================================== */
       .stp-ticket-card {
         background: #ffffff;
@@ -851,48 +400,59 @@
         position: relative;
       }
       .stp-ticket-route {
-        padding: 16px 16px 18px;
+        padding: 15px 14px 16px;
         background: #ffffff;
       }
       .stp-ticket-end {
         display: flex;
-        align-items: center;
+        align-items: flex-start;
         gap: 10px;
       }
       .stp-ticket-dot {
-        width: 14px;
-        height: 14px;
+        width: 13px;
+        height: 13px;
         border-radius: 999px;
         flex-shrink: 0;
+        margin-top: 4px;
         border: 3px solid #ffffff;
         box-shadow: 0 0 0 2px currentColor;
       }
+      .stp-ticket-end-body {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+      }
       .stp-ticket-time {
-        font-size: 12px;
+        display: inline-flex;
+        align-items: center;
+        align-self: flex-start;
+        font-size: 11px;
         font-weight: 900;
         padding: 2px 8px;
         border-radius: 999px;
         background: #f1f5f9;
         color: #334155;
-        flex-shrink: 0;
+        white-space: nowrap;
         font-variant-numeric: tabular-nums;
       }
       .stp-ticket-place {
         font-size: 15px;
         font-weight: 900;
         color: #0f172a;
-        line-height: 1.3;
+        line-height: 1.35;
         word-break: break-word;
       }
       .stp-ticket-rail-wrap {
         display: flex;
         align-items: center;
         gap: 12px;
-        padding: 10px 0 10px 6px;
+        padding: 10px 0 10px 5px;
       }
       .stp-ticket-vrail {
         width: 4px;
-        min-height: 44px;
+        min-height: 40px;
         border-radius: 999px;
         flex-shrink: 0;
       }
@@ -905,13 +465,22 @@
       .stp-ticket-pill {
         display: inline-flex;
         align-items: center;
-        gap: 8px;
-        padding: 7px 13px;
-        border-radius: 14px;
+        gap: 6px;
+        padding: 6px 11px;
+        border-radius: 13px;
         border: 1.5px solid;
-        font-size: 13px;
+        font-size: 12.5px;
         font-weight: 900;
-        flex-wrap: wrap;
+        max-width: 100%;
+        white-space: nowrap;
+      }
+      .stp-ticket-dur-chip {
+        background: #ffffff;
+        padding: 1px 8px;
+        border-radius: 999px;
+        font-size: 11.5px;
+        font-weight: 900;
+        white-space: nowrap;
       }
       /* 票券打孔虛線分隔條 */
       .stp-ticket-perf {
@@ -935,7 +504,7 @@
       .stp-ticket-perf::after { right: -24px; }
 
       .stp-ticket-steps {
-        padding: 16px;
+        padding: 14px;
         background: #ffffff;
       }
       .stp-step-list {
@@ -943,7 +512,7 @@
         padding-left: 26px;
         display: flex;
         flex-direction: column;
-        gap: 10px;
+        gap: 9px;
       }
       .stp-step-list::before {
         content: "";
@@ -960,11 +529,12 @@
         background: #f8fafc;
         border: 1px solid #e2e8f0;
         border-radius: 12px;
-        padding: 9px 12px;
+        padding: 9px 11px;
         font-size: 13px;
         font-weight: 700;
         color: #1e293b;
-        line-height: 1.45;
+        line-height: 1.5;
+        word-break: break-word;
       }
       .stp-step-icon {
         position: absolute;
@@ -982,18 +552,16 @@
         box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
       }
       .stp-ticket-actions {
-        display: flex;
-        flex-wrap: wrap;
+        display: grid;
+        grid-template-columns: 1fr 1fr;
         gap: 8px;
         margin-top: 14px;
       }
       .stp-btn-primary {
-        flex: 1;
-        min-width: 150px;
         text-decoration: none;
         border: none;
         border-radius: 13px;
-        padding: 11px 14px;
+        padding: 11px 10px;
         font-size: 13px;
         font-weight: 900;
         color: #ffffff;
@@ -1003,15 +571,16 @@
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        gap: 6px;
+        gap: 5px;
+        white-space: nowrap;
         transition: transform 0.15s ease, filter 0.15s ease;
       }
       .stp-btn-primary:hover { filter: brightness(1.06); transform: translateY(-1px); }
       .stp-btn-secondary {
         border: 1.5px solid #cbd5e1;
         border-radius: 13px;
-        padding: 10px 13px;
-        font-size: 12px;
+        padding: 10px 10px;
+        font-size: 13px;
         font-weight: 800;
         color: #334155;
         background: #ffffff;
@@ -1020,6 +589,7 @@
         align-items: center;
         justify-content: center;
         gap: 5px;
+        white-space: nowrap;
       }
       .stp-btn-secondary:hover { background: #f1f5f9; }
       .stp-ticket-nav {
@@ -1027,7 +597,7 @@
         align-items: center;
         justify-content: space-between;
         gap: 8px;
-        padding: 11px 16px;
+        padding: 10px 14px;
         background: #ffffff;
         border-top: 1px solid #e2e8f0;
         flex-shrink: 0;
@@ -1037,46 +607,49 @@
         background: #f8fafc;
         color: #1e293b;
         border-radius: 11px;
-        padding: 7px 12px;
+        padding: 7px 11px;
         font-size: 12px;
         font-weight: 800;
         cursor: pointer;
+        white-space: nowrap;
       }
       .stp-nav-btn:hover:not(:disabled) { background: #e2e8f0; }
       .stp-nav-btn:disabled { opacity: 0.35; cursor: not-allowed; }
 
       /* ====================================================================
-       * 方案 C-3：🗺️ 整日電車路線動線總覽圖樣式
+       * 方案 C-3：🗺️ 整日電車路線動線總覽圖樣式（手機寬度最佳化）
        * ==================================================================== */
       .stp-route-dash {
         background: linear-gradient(135deg, #0f172a, #1e293b);
         color: #ffffff;
         border-radius: 16px;
-        padding: 13px 14px;
+        padding: 12px;
         margin-bottom: 14px;
       }
       .stp-dash-grid {
         display: grid;
         grid-template-columns: repeat(3, minmax(0, 1fr));
-        gap: 8px;
+        gap: 6px;
       }
       .stp-dash-cell {
         background: rgba(255, 255, 255, 0.08);
         border: 1px solid rgba(255, 255, 255, 0.1);
         border-radius: 12px;
-        padding: 8px 6px;
+        padding: 8px 4px;
         text-align: center;
       }
       .stp-dash-lbl {
         font-size: 10px;
         font-weight: 700;
         color: #cbd5e1;
+        white-space: nowrap;
       }
       .stp-dash-val {
         font-size: 14px;
         font-weight: 900;
         color: #fef08a;
-        margin-top: 2px;
+        margin-top: 3px;
+        white-space: nowrap;
       }
       .stp-ratio-bar {
         display: flex;
@@ -1086,22 +659,46 @@
         background: rgba(255, 255, 255, 0.14);
         margin-top: 10px;
       }
+      .stp-ratio-meta {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 8px;
+        font-size: 11px;
+        font-weight: 700;
+        color: #cbd5e1;
+        margin-top: 6px;
+      }
+      .stp-ratio-meta span {
+        white-space: nowrap;
+      }
+      .stp-walk-tip {
+        margin-top: 6px;
+        background: rgba(251, 191, 36, 0.16);
+        border: 1px solid rgba(251, 191, 36, 0.3);
+        color: #fde68a;
+        border-radius: 9px;
+        padding: 5px 9px;
+        font-size: 11px;
+        font-weight: 800;
+        text-align: center;
+      }
       .stp-station-card {
         display: flex;
         align-items: center;
-        gap: 11px;
+        gap: 10px;
         background: #ffffff;
         border: 1.5px solid #e2e8f0;
         border-radius: 16px;
-        padding: 10px 12px;
+        padding: 10px 11px;
         box-shadow: 0 3px 10px rgba(15, 23, 42, 0.04);
       }
       .stp-station-badge {
-        width: 30px;
-        height: 30px;
+        width: 28px;
+        height: 28px;
         border-radius: 999px;
         color: #ffffff;
-        font-size: 12px;
+        font-size: 11.5px;
         font-weight: 900;
         display: flex;
         align-items: center;
@@ -1110,8 +707,8 @@
         box-shadow: 0 3px 8px rgba(0, 0, 0, 0.15);
       }
       .stp-station-thumb {
-        width: 44px;
-        height: 44px;
+        width: 42px;
+        height: 42px;
         border-radius: 10px;
         object-fit: cover;
         border: 1px solid #e2e8f0;
@@ -1125,20 +722,21 @@
         font-size: 11px;
         font-weight: 900;
         color: #2563eb;
+        white-space: nowrap;
       }
       .stp-station-name {
         font-size: 14px;
         font-weight: 900;
         color: #0f172a;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
+        line-height: 1.3;
+        margin-top: 2px;
+        word-break: break-word;
       }
       .stp-seg-row {
         display: flex;
         align-items: stretch;
-        gap: 12px;
-        padding: 6px 0 6px 14px;
+        gap: 10px;
+        padding: 6px 0 6px 12px;
       }
       .stp-seg-rail {
         width: 4px;
@@ -1158,7 +756,7 @@
         min-width: 0;
         border: 1.5px solid;
         border-radius: 14px;
-        padding: 9px 11px;
+        padding: 10px 11px;
         cursor: pointer;
         transition: transform 0.15s ease, box-shadow 0.15s ease;
       }
@@ -1166,45 +764,72 @@
         transform: translateY(-1px);
         box-shadow: 0 6px 14px rgba(15, 23, 42, 0.08);
       }
-      .stp-seg-top {
+      .stp-seg-head {
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 8px;
       }
       .stp-seg-title {
-        font-size: 12.5px;
+        font-size: 13px;
         font-weight: 900;
         display: flex;
         align-items: center;
         gap: 5px;
+        min-width: 0;
+        white-space: nowrap;
       }
-      .stp-seg-actions {
+      .stp-seg-dur {
+        background: #ffffff;
+        padding: 2px 8px;
+        border-radius: 999px;
+        font-size: 11px;
+        font-weight: 900;
+        border: 1px solid;
+        white-space: nowrap;
+        flex-shrink: 0;
+      }
+      .stp-seg-steps-list {
+        margin-top: 8px;
+        padding-top: 7px;
+        border-top: 1px dashed rgba(0, 0, 0, 0.12);
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .stp-seg-step-line {
+        font-size: 11.5px;
+        font-weight: 700;
+        color: #334155;
+        line-height: 1.45;
+        display: flex;
+        align-items: flex-start;
+        gap: 5px;
+        word-break: break-word;
+      }
+      .stp-seg-footer {
+        margin-top: 8px;
+        padding-top: 7px;
+        border-top: 1px solid rgba(0, 0, 0, 0.06);
         display: flex;
         align-items: center;
-        gap: 5px;
-        flex-shrink: 0;
+        justify-content: flex-end;
+        gap: 6px;
       }
       .stp-mini-btn {
         border: none;
-        border-radius: 8px;
-        padding: 4px 8px;
-        font-size: 11px;
+        border-radius: 9px;
+        padding: 5px 10px;
+        font-size: 11.5px;
         font-weight: 800;
         cursor: pointer;
         text-decoration: none;
         display: inline-flex;
         align-items: center;
-        gap: 3px;
-      }
-      .stp-seg-steps-preview {
-        margin-top: 6px;
-        padding-top: 6px;
-        border-top: 1px dashed rgba(0, 0, 0, 0.12);
-        font-size: 11px;
-        font-weight: 700;
-        color: #334155;
-        line-height: 1.45;
+        justify-content: center;
+        gap: 4px;
+        white-space: nowrap;
+        flex-shrink: 0;
       }
 
       /* 列印 PDF 時徹底隱藏所有外掛介面 */
@@ -1214,806 +839,7 @@
     `;
     document.head.appendChild(style);
   }
-
-  // ==========================================================================
-  // 4. 建立外掛專屬 DOM 容器 (完全獨立於 #app 之外)
-  // ==========================================================================
-  let rootEl, dockEl, topBtnEl, toastEl, modalHostEl;
-  let btnUndoEl, btnRedoEl, undoBadgeEl, redoBadgeEl, undoDividerEl;
-
-  function buildPluginDOM() {
-    if (document.getElementById('stp-plugin-root')) return;
-
-    rootEl = document.createElement('div');
-    rootEl.id = 'stp-plugin-root';
-
-    // 1. 懸浮工具列 Dock
-    dockEl = document.createElement('div');
-    dockEl.className = 'stp-dock stp-hidden';
-    dockEl.innerHTML = `
-      <button type="button" id="stp-btn-undo" class="stp-dock-btn" title="回上一步 (Ctrl+Z)" disabled>
-        <span>↩️</span><span class="stp-btn-label">上一步</span><span id="stp-undo-badge" class="stp-badge" style="display:none;">0</span>
-      </button>
-      <button type="button" id="stp-btn-redo" class="stp-dock-btn" title="下一步 (Ctrl+Y)" disabled>
-        <span>↪️</span><span class="stp-btn-label">下一步</span><span id="stp-redo-badge" class="stp-badge" style="display:none;">0</span>
-      </button>
-      <div id="stp-undo-divider" class="stp-dock-divider"></div>
-      <button type="button" id="stp-btn-route" class="stp-dock-btn" title="整日電車交通動線圖">
-        <span>🚆</span><span class="stp-btn-label">動線</span>
-      </button>
-      <button type="button" id="stp-btn-search" class="stp-dock-btn" title="全行程關鍵字搜尋 (Ctrl+K)">
-        <span>🔍</span><span class="stp-btn-label">搜尋</span>
-      </button>
-      <button type="button" id="stp-btn-calc" class="stp-dock-btn" title="匯率與退稅計算機">
-        <span>💱</span><span class="stp-btn-label">匯率</span>
-      </button>
-      <button type="button" id="stp-btn-copy" class="stp-dock-btn" title="重要資訊一鍵速抄卡">
-        <span>📋</span><span class="stp-btn-label">速抄</span>
-      </button>
-    `;
-
-    // 2. 一鍵回頂部按鈕
-    topBtnEl = document.createElement('button');
-    topBtnEl.type = 'button';
-    topBtnEl.className = 'stp-top-btn';
-    topBtnEl.title = '回到頂部';
-    topBtnEl.textContent = '⬆️';
-    topBtnEl.addEventListener('click', () => {
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    });
-
-    // 3. Toast 提示與誤刪急救條
-    toastEl = document.createElement('div');
-    toastEl.className = 'stp-toast';
-
-    // 4. 彈出視窗容器
-    modalHostEl = document.createElement('div');
-
-    rootEl.appendChild(dockEl);
-    rootEl.appendChild(topBtnEl);
-    rootEl.appendChild(toastEl);
-    rootEl.appendChild(modalHostEl);
-    document.body.appendChild(rootEl);
-
-    // 綁定工具列按鈕事件
-    btnUndoEl = document.getElementById('stp-btn-undo');
-    btnRedoEl = document.getElementById('stp-btn-redo');
-    undoBadgeEl = document.getElementById('stp-undo-badge');
-    redoBadgeEl = document.getElementById('stp-redo-badge');
-    undoDividerEl = document.getElementById('stp-undo-divider');
-
-    btnUndoEl.addEventListener('click', performUndo);
-    btnRedoEl.addEventListener('click', performRedo);
-    document.getElementById('stp-btn-route').addEventListener('click', () => openRouteMap());
-    document.getElementById('stp-btn-search').addEventListener('click', () => openModal('search'));
-    document.getElementById('stp-btn-calc').addEventListener('click', () => openModal('calc'));
-    document.getElementById('stp-btn-copy').addEventListener('click', () => openModal('copy'));
-  }
-
-  // ==========================================================================
-  // 5. Toast 顯示控制器 (含防誤刪快速復原按鈕)
-  // ==========================================================================
-  function showToast(message, options = {}) {
-    if (!toastEl) return;
-    if (state.toastTimer) clearTimeout(state.toastTimer);
-
-    const { showUndo = false, duration = 2600 } = options;
-    toastEl.innerHTML = '';
-
-    const msgSpan = document.createElement('span');
-    msgSpan.textContent = message;
-    toastEl.appendChild(msgSpan);
-
-    if (showUndo && state.undoStack.length > 0) {
-      const undoBtn = document.createElement('button');
-      undoBtn.type = 'button';
-      undoBtn.className = 'stp-toast-undo';
-      undoBtn.textContent = '↩️ 立即復原';
-      undoBtn.addEventListener('click', () => {
-        toastEl.classList.remove('stp-show');
-        performUndo();
-      });
-      toastEl.appendChild(undoBtn);
-    }
-
-    toastEl.classList.add('stp-show');
-    state.toastTimer = setTimeout(() => {
-      toastEl.classList.remove('stp-show');
-    }, duration);
-  }
-
-  // ==========================================================================
-  // 6. 核心模組一：↩️ 上一步 / ↪️ 下一步 + 🛡️ 防誤刪監控
-  // ==========================================================================
-  function getCurrentTripKey(vm) {
-    const urlId = new URLSearchParams(window.location.search).get('id') || 'local';
-    return `${urlId}::${vm.tripData?.startDate || ''}`;
-  }
-
-  function resetHistory(vm) {
-    if (state.recordTimer) clearTimeout(state.recordTimer);
-    state.undoStack = [];
-    state.redoStack = [];
-    if (vm && vm.appState === 'TRIP' && vm.tripData) {
-      try {
-        state.lastSnapshotStr = JSON.stringify(vm.tripData);
-        state.lastCleanHash = getCleanDataHash(vm.tripData);
-        state.lastCounts = getDataCounts(vm.tripData);
-        state.activeTripKey = getCurrentTripKey(vm);
-      } catch (e) {
-        state.lastSnapshotStr = null;
-        state.lastCleanHash = null;
-        state.lastCounts = null;
-      }
-    } else {
-      state.lastSnapshotStr = null;
-      state.lastCleanHash = null;
-      state.lastCounts = null;
-      state.activeTripKey = null;
-    }
-    refreshDockUI();
-  }
-
-  function commitHistorySnapshot(vm, deletedLabel) {
-    if (!vm || !vm.tripData || state.isRestoring) return;
-    try {
-      const newCleanHash = getCleanDataHash(vm.tripData);
-      if (!newCleanHash || newCleanHash === state.lastCleanHash) return;
-
-      const newSnapshotStr = JSON.stringify(vm.tripData);
-      const newCounts = getDataCounts(vm.tripData);
-
-      if (state.lastSnapshotStr) {
-        state.undoStack.push(state.lastSnapshotStr);
-        if (state.undoStack.length > MAX_HISTORY) {
-          state.undoStack.shift();
-        }
-        state.redoStack = [];
-      }
-
-      const finalDeleted = deletedLabel || detectDeletedLabel(state.lastCounts, newCounts);
-
-      state.lastSnapshotStr = newSnapshotStr;
-      state.lastCleanHash = newCleanHash;
-      state.lastCounts = newCounts;
-      refreshDockUI();
-
-      // 若偵測到刪除項目，立刻彈出 6 秒鐘的急救復原條！
-      if (finalDeleted && vm.isEditor) {
-        showToast(`🛡️ 已移除「${finalDeleted}」`, { showUndo: true, duration: 6000 });
-      }
-    } catch (e) {
-      console.warn('[travel-plugin] snapshot error:', e);
-    }
-  }
-
-  function handleTripMutation(vm) {
-    if (!vm || state.isRestoring) return;
-    if (vm.appState !== 'TRIP' || !vm.isEditor || vm.isSetup) return;
-
-    // 確認是否切換了不同行程
-    const currentKey = getCurrentTripKey(vm);
-    if (state.activeTripKey && currentKey !== state.activeTripKey) {
-      resetHistory(vm);
-      return;
-    }
-
-    if (!state.lastSnapshotStr) {
-      resetHistory(vm);
-      return;
-    }
-
-    const newCleanHash = getCleanDataHash(vm.tripData);
-    if (newCleanHash === state.lastCleanHash) return;
-
-    // 檢查是否屬於刪除操作（若為刪除則縮短防抖時間立即保護）
-    const newCounts = getDataCounts(vm.tripData);
-    const deletedLabel = detectDeletedLabel(state.lastCounts, newCounts);
-
-    if (state.recordTimer) clearTimeout(state.recordTimer);
-    state.recordTimer = setTimeout(() => {
-      commitHistorySnapshot(vm, deletedLabel);
-    }, deletedLabel ? 120 : 650);
-  }
-
-  function applySnapshot(snapshotStr, actionName) {
-    const vm = state.vm;
-    if (!vm || !snapshotStr) return;
-
-    try {
-      const restored = JSON.parse(snapshotStr);
-      state.isRestoring = true;
-      if (state.recordTimer) clearTimeout(state.recordTimer);
-
-      // 安全防呆：避免還原後 activeDayTab 或住宿 Modal 索引超出範圍
-      if (typeof vm.activeDayTab === 'number' && Array.isArray(restored.itinerary)) {
-        if (vm.activeDayTab >= restored.itinerary.length) {
-          vm.activeDayTab = 'overview';
-        }
-      }
-      if (vm.activeAccHotelIdx !== null && (!Array.isArray(restored.accommodations) || vm.activeAccHotelIdx >= restored.accommodations.length)) {
-        vm.activeAccModalType = '';
-        vm.activeAccHotelIdx = null;
-      }
-
-      // 寫回 Vue 響應式 tripData（主程式的 watch 會自動幫您同步回 Firebase 雲端！）
-      vm.tripData = restored;
-      state.lastSnapshotStr = snapshotStr;
-      state.lastCleanHash = getCleanDataHash(restored);
-      state.lastCounts = getDataCounts(restored);
-      refreshDockUI();
-
-      showToast(actionName, { duration: 2200 });
-
-      setTimeout(() => {
-        state.isRestoring = false;
-      }, 180);
-    } catch (e) {
-      state.isRestoring = false;
-      console.error('[travel-plugin] restore failed:', e);
-      showToast('❌ 還原失敗', { duration: 2500 });
-    }
-  }
-
-  function performUndo() {
-    const vm = state.vm;
-    if (!vm || !vm.isEditor || state.undoStack.length === 0) return;
-
-    // 若有尚未落盤的即時變更，先視為目前狀態存入 redoStack
-    const currentStr = JSON.stringify(vm.tripData);
-    state.redoStack.push(currentStr);
-    if (state.redoStack.length > MAX_HISTORY) state.redoStack.shift();
-
-    const prevStr = state.undoStack.pop();
-    applySnapshot(prevStr, `↩️ 已復原上一步（剩餘 ${state.undoStack.length} 步）`);
-  }
-
-  function performRedo() {
-    const vm = state.vm;
-    if (!vm || !vm.isEditor || state.redoStack.length === 0) return;
-
-    const currentStr = JSON.stringify(vm.tripData);
-    state.undoStack.push(currentStr);
-    if (state.undoStack.length > MAX_HISTORY) state.undoStack.shift();
-
-    const nextStr = state.redoStack.pop();
-    applySnapshot(nextStr, '↪️ 已重做下一步');
-  }
-
-  // ==========================================================================
-  // 7. 工具列與回頂部按鈕顯示狀態同步
-  // ==========================================================================
-  function refreshDockUI() {
-    const vm = state.vm;
-    if (!dockEl || !vm) return;
-
-    const inTrip = vm.appState === 'TRIP';
-    const isBlockedByFullscreen = Boolean(
-      vm.isSetup || vm.activeImage || vm.showConversationModal || vm.activePhraseCard
-    );
-
-    // 同步主題色變數至獨立容器
-    if (vm.tripData && vm.tripData.themeColor && rootEl) {
-      rootEl.style.setProperty('--theme-color', vm.tripData.themeColor);
-    }
-
-    if (!inTrip || isBlockedByFullscreen) {
-      dockEl.classList.add('stp-hidden');
-    } else {
-      dockEl.classList.remove('stp-hidden');
-    }
-
-    // 編輯模式才顯示上一步 / 下一步
-    const showUndoRedo = Boolean(vm.isEditor);
-    btnUndoEl.style.display = showUndoRedo ? 'inline-flex' : 'none';
-    btnRedoEl.style.display = showUndoRedo ? 'inline-flex' : 'none';
-    undoDividerEl.style.display = showUndoRedo ? 'block' : 'none';
-
-    btnUndoEl.disabled = state.undoStack.length === 0;
-    btnRedoEl.disabled = state.redoStack.length === 0;
-
-    if (state.undoStack.length > 0) {
-      undoBadgeEl.style.display = 'inline';
-      undoBadgeEl.textContent = state.undoStack.length;
-    } else {
-      undoBadgeEl.style.display = 'none';
-    }
-
-    if (state.redoStack.length > 0) {
-      redoBadgeEl.style.display = 'inline';
-      redoBadgeEl.textContent = state.redoStack.length;
-    } else {
-      redoBadgeEl.style.display = 'none';
-    }
-
-    refreshScrollTopButton();
-  }
-
-  function refreshScrollTopButton() {
-    if (!topBtnEl) return;
-    const vm = state.vm;
-    const scrolled = window.scrollY > 360;
-    const isBlocked = vm && Boolean(vm.isSetup || vm.activeImage || vm.showConversationModal || vm.activePhraseCard);
-
-    if (scrolled && !isBlocked) {
-      topBtnEl.classList.add('stp-visible');
-    } else {
-      topBtnEl.classList.remove('stp-visible');
-    }
-
-    // 在「花費」編輯畫面時，自動上移閃避右下角黃色「＋」按鈕
-    if (vm && vm.appState === 'TRIP' && vm.currentView === '花費' && vm.isEditor) {
-      topBtnEl.classList.add('stp-raised');
-    } else {
-      topBtnEl.classList.remove('stp-raised');
-    }
-  }
-
-  // ==========================================================================
-  // 8. 彈出視窗管理 (搜尋 / 匯率退稅計算機 / 重要資訊速抄卡)
-  // ==========================================================================
-  function lockPageScroll() {
-    if (state.scrollLocked) return;
-    state.prevBodyOverflow = document.body.style.overflow;
-    state.prevHtmlOverflow = document.documentElement.style.overflow;
-    document.body.style.overflow = 'hidden';
-    document.documentElement.style.overflow = 'hidden';
-    state.scrollLocked = true;
-  }
-
-  function unlockPageScroll() {
-    if (!state.scrollLocked) return;
-    document.body.style.overflow = state.prevBodyOverflow || '';
-    document.documentElement.style.overflow = state.prevHtmlOverflow || '';
-    state.scrollLocked = false;
-  }
-
-  function bindBackdropScrollGuard() {
-    const backdrop = document.getElementById('stp-backdrop');
-    if (!backdrop) return;
-    // 防止手指滑到半透明遮罩時拉動底層網頁
-    backdrop.addEventListener('touchmove', (e) => {
-      if (e.target === backdrop) e.preventDefault();
-    }, { passive: false });
-  }
-
-  function closeModal() {
-    state.activeModal = null;
-    if (modalHostEl) modalHostEl.innerHTML = '';
-    unlockPageScroll();
-  }
-
-  function openModal(type) {
-    if (!state.vm || state.vm.appState !== 'TRIP') return;
-    state.activeModal = type;
-    lockPageScroll();
-
-    if (type === 'search') renderSearchModal();
-    else if (type === 'calc') renderCalcModal();
-    else if (type === 'copy') renderCopyModal();
-    else if (type === 'route') renderRouteMapModal();
-    else if (type === 'ticket') renderTransitTicketModal();
-
-    bindBackdropScrollGuard();
-  }
-
-  function openRouteMap(dayIdx) {
-    const vm = state.vm;
-    if (!vm || vm.appState !== 'TRIP') return;
-    const days = vm.tripData?.itinerary || [];
-    if (days.length === 0) {
-      showToast('目前還沒有排定行程天數喔！', { duration: 2200 });
-      return;
-    }
-    if (typeof dayIdx === 'number' && dayIdx >= 0 && dayIdx < days.length) {
-      state.routeDayIdx = dayIdx;
-    } else if (typeof vm.activeDayTab === 'number' && vm.activeDayTab >= 0 && vm.activeDayTab < days.length) {
-      state.routeDayIdx = vm.activeDayTab;
-    } else if (state.routeDayIdx >= days.length) {
-      state.routeDayIdx = 0;
-    }
-    openModal('route');
-  }
-
-  function openTransitTicket(dayIdx, segIdx) {
-    const vm = state.vm;
-    if (!vm || vm.appState !== 'TRIP') return;
-    const day = vm.tripData?.itinerary?.[dayIdx];
-    if (!day || !Array.isArray(day.items) || segIdx < 0 || segIdx >= day.items.length - 1) return;
-    state.ticketDayIdx = dayIdx;
-    state.ticketSegIdx = segIdx;
-    openModal('ticket');
-  }
-
-  // --------------------------------------------------------------------------
-  // 模組二：🔍 全行程關鍵字即時搜尋
-  // --------------------------------------------------------------------------
-  function buildSearchIndex(vm) {
-    const t = vm.tripData || {};
-    const list = [];
-
-    // 1. 每日行程與備忘錄、交通步驟、雨天備案
-    if (Array.isArray(t.itinerary)) {
-      t.itinerary.forEach((day, dIdx) => {
-        const dayLabel = `Day ${dIdx + 1} (${(day.dateStr || '').split(' ')[0]})`;
-        if (Array.isArray(day.items)) {
-          day.items.forEach((item, iIdx) => {
-            const stepsTxt = (day.transit && day.transit[iIdx] && Array.isArray(day.transit[iIdx].steps))
-              ? day.transit[iIdx].steps.map(s => s.text).filter(Boolean).join(' / ')
-              : '';
-            const extra = [item.bookedInfo ? `已預定:${item.bookedInfo}` : '', item.operatingHours, item.memo, stepsTxt]
-              .filter(Boolean).join(' · ');
-            list.push({
-              module: '📅 行程',
-              badge: dayLabel,
-              title: `${item.startTime || '--:--'} ${item.activity || '未命名行程'}`,
-              sub: extra,
-              searchBlob: `${dayLabel} ${item.activity || ''} ${extra}`.toLowerCase(),
-              jump: () => {
-                vm.currentView = '行程';
-                vm.activeDayTab = dIdx;
-              }
-            });
-          });
-        }
-        if (Array.isArray(day.backups)) {
-          day.backups.forEach(bk => {
-            list.push({
-              module: '☔ 備案',
-              badge: dayLabel,
-              title: `${bk.tag || '雨天備案'} ${bk.title || '未命名'}`,
-              sub: bk.memo || '',
-              searchBlob: `${dayLabel} ${bk.tag || ''} ${bk.title || ''} ${bk.memo || ''}`.toLowerCase(),
-              jump: () => {
-                vm.currentView = '行程';
-                vm.activeDayTab = dIdx;
-                day.showBackups = true;
-              }
-            });
-          });
-        }
-      });
-    }
-
-    // 2. 住宿
-    if (Array.isArray(t.accommodations)) {
-      t.accommodations.forEach(h => {
-        const sub = [h.nameEn, h.dateRange, h.roomType, h.address, h.phone, h.memo].filter(Boolean).join(' · ');
-        list.push({
-          module: '🏨 住宿',
-          badge: h.dateRange || '住宿',
-          title: h.name || '未命名飯店',
-          sub,
-          searchBlob: `${h.name || ''} ${sub}`.toLowerCase(),
-          jump: () => { vm.currentView = '住宿'; }
-        });
-      });
-    }
-
-    // 3. 航班
-    if (Array.isArray(t.flights)) {
-      t.flights.forEach(f => {
-        const paxStr = Array.isArray(f.passengers) ? f.passengers.map(p => `${p.name || ''} ${p.seat || ''}`).join(' ') : '';
-        const sub = [f.depDate, f.airline, f.bookingRef ? `代號:${f.bookingRef}` : '', f.orderNo ? `單號:${f.orderNo}` : '', f.depLoc, f.arrLoc, paxStr].filter(Boolean).join(' · ');
-        list.push({
-          module: '✈️ 航班',
-          badge: f.bound || '航班',
-          title: `${f.depCode || '---'} ➔ ${f.arrCode || '---'} (${f.airline || '航班'})`,
-          sub,
-          searchBlob: `${f.bound || ''} ${f.depCode || ''} ${f.arrCode || ''} ${sub}`.toLowerCase(),
-          jump: () => { vm.currentView = '航班'; }
-        });
-      });
-    }
-
-    // 4. 交通與租車
-    if (Array.isArray(t.transports)) {
-      t.transports.forEach(tr => {
-        const sub = [tr.dateRange || tr.depDate, tr.bookingRef ? `代號:${tr.bookingRef}` : '', tr.depLoc, tr.arrLoc, tr.carModel, tr.branchName, tr.depAddress, tr.memo].filter(Boolean).join(' · ');
-        list.push({
-          module: '🚅 交通',
-          badge: tr.type || '交通',
-          title: tr.name || tr.carModel || '交通憑證',
-          sub,
-          searchBlob: `${tr.type || ''} ${tr.name || ''} ${sub}`.toLowerCase(),
-          jump: () => { vm.currentView = '交通'; }
-        });
-      });
-    }
-
-    // 5. 購物清單
-    if (Array.isArray(t.shoppingList)) {
-      t.shoppingList.forEach(s => {
-        const sub = [s.forWho ? `對象:${s.forWho}` : '', s.store ? `地點:${s.store}` : '', s.memo].filter(Boolean).join(' · ');
-        list.push({
-          module: '🛍️ 購物',
-          badge: s.isChecked ? '✅ 已買' : '🛒 未買',
-          title: s.name || '未命名商品',
-          sub,
-          searchBlob: `${s.name || ''} ${sub}`.toLowerCase(),
-          jump: () => { vm.currentView = '購物'; }
-        });
-      });
-    }
-
-    // 6. 行李清單
-    if (Array.isArray(t.luggage)) {
-      t.luggage.forEach(cat => {
-        if (Array.isArray(cat.items)) {
-          cat.items.forEach(item => {
-            list.push({
-              module: '🎒 行李',
-              badge: cat.name || '行李',
-              title: `${item.isChecked ? '☑' : '☐'} ${item.name || '未命名物品'}`,
-              sub: `分類：${cat.name || ''}`,
-              searchBlob: `${cat.name || ''} ${item.name || ''}`.toLowerCase(),
-              jump: () => { vm.currentView = '行李'; }
-            });
-          });
-        }
-      });
-    }
-
-    // 7. 花費 (若為編輯者或有公開花費才搜尋)
-    const canSeeExpenses = vm.isEditor || (t.expenseSettings && t.expenseSettings.isPublic);
-    if (canSeeExpenses && Array.isArray(t.expenses)) {
-      t.expenses.forEach(exp => {
-        list.push({
-          module: '💸 花費',
-          badge: exp.category || '花費',
-          title: exp.name || '未命名花費',
-          sub: exp.memo || `${exp.currency || 'TWD'}`,
-          searchBlob: `${exp.category || ''} ${exp.name || ''} ${exp.memo || ''}`.toLowerCase(),
-          jump: () => { vm.currentView = '花費'; }
-        });
-      });
-    }
-
-    return list;
-  }
-
-  function highlightMatch(text, keyword) {
-    const safe = esc(text);
-    if (!keyword) return safe;
-    const escapedKw = keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    try {
-      return safe.replace(new RegExp(`(${escapedKw})`, 'gi'), '<mark class="stp-hl">$1</mark>');
-    } catch (e) {
-      return safe;
-    }
-  }
-
-  function renderSearchModal() {
-    const vm = state.vm;
-    const allItems = buildSearchIndex(vm);
-    state.searchFilter = 'ALL';
-
-    // 統計各模組現有筆數，產生快速篩選標籤
-    const moduleOrder = ['📅 行程', '☔ 備案', '🏨 住宿', '✈️ 航班', '🚅 交通', '🛍️ 購物', '🎒 行李', '💸 花費'];
-    const moduleCounts = {};
-    allItems.forEach(it => {
-      moduleCounts[it.module] = (moduleCounts[it.module] || 0) + 1;
-    });
-    const activeModules = moduleOrder.filter(m => moduleCounts[m] > 0);
-
-    modalHostEl.innerHTML = `
-      <div class="stp-backdrop" id="stp-backdrop">
-        <div class="stp-modal">
-          <div class="stp-modal-head">
-            <h3 class="stp-modal-title">🔍 全行程關鍵字搜尋</h3>
-            <button type="button" class="stp-close-btn" id="stp-modal-close">✕</button>
-          </div>
-          <div class="stp-modal-body">
-            <input type="text" id="stp-search-input" class="stp-input" placeholder="輸入景點、餐廳、飯店、伴手禮、訂位代號或備忘錄...">
-            <div class="stp-filter-row" id="stp-search-filters">
-              <button type="button" class="stp-pill stp-active" data-mod="ALL">全部 (${allItems.length})</button>
-              ${activeModules.map(m => `
-                <button type="button" class="stp-pill" data-mod="${esc(m)}">${esc(m)} (${moduleCounts[m]})</button>
-              `).join('')}
-            </div>
-            <div id="stp-search-count" style="font-size:11px;font-weight:800;color:#64748b;margin:8px 2px;"></div>
-            <div id="stp-search-results"></div>
-          </div>
-        </div>
-      </div>
-    `;
-
-    document.getElementById('stp-backdrop').addEventListener('click', (e) => {
-      if (e.target.id === 'stp-backdrop') closeModal();
-    });
-    document.getElementById('stp-modal-close').addEventListener('click', closeModal);
-
-    const inputEl = document.getElementById('stp-search-input');
-    const filterRowEl = document.getElementById('stp-search-filters');
-    const countEl = document.getElementById('stp-search-count');
-    const listEl = document.getElementById('stp-search-results');
-
-    function updateResults() {
-      const kw = inputEl.value.trim();
-      const kwLower = kw.toLowerCase();
-
-      // 先依模組快篩，再依關鍵字比對（完全解除 18 / 60 筆截斷限制）
-      const scoped = state.searchFilter === 'ALL'
-        ? allItems
-        : allItems.filter(it => it.module === state.searchFilter);
-
-      const matched = kwLower
-        ? scoped.filter(it => it.searchBlob.includes(kwLower))
-        : scoped;
-
-      countEl.textContent = kw
-        ? `找到 ${matched.length} 筆符合「${kw}」的項目（點擊可直接跳轉）`
-        : `目前顯示全部 ${matched.length} 筆資料（點擊可直接跳轉）：`;
-
-      listEl.innerHTML = '';
-      if (matched.length === 0) {
-        listEl.innerHTML = `<div style="text-align:center;padding:30px 10px;color:#94a3b8;font-weight:800;font-size:13px;">找不到符合條件的資料 🧐</div>`;
-        return;
-      }
-
-      const frag = document.createDocumentFragment();
-      matched.forEach(item => {
-        const div = document.createElement('div');
-        div.className = 'stp-search-item';
-        div.innerHTML = `
-          <div class="stp-search-meta">
-            <span>${esc(item.module)} · ${esc(item.badge)}</span>
-            <span style="color:#3b82f6;">前往 ➔</span>
-          </div>
-          <div class="stp-search-title">${highlightMatch(item.title, kw)}</div>
-          ${item.sub ? `<div class="stp-search-sub">${highlightMatch(item.sub.slice(0, 120), kw)}</div>` : ''}
-        `;
-        div.addEventListener('click', () => {
-          item.jump();
-          closeModal();
-          showToast(`📍 已跳轉至 ${item.module} (${item.badge})`, { duration: 2000 });
-        });
-        frag.appendChild(div);
-      });
-      listEl.appendChild(frag);
-    }
-
-    filterRowEl.addEventListener('click', (e) => {
-      const btn = e.target.closest('[data-mod]');
-      if (!btn) return;
-      state.searchFilter = btn.dataset.mod;
-      filterRowEl.querySelectorAll('.stp-pill').forEach(p => {
-        p.classList.toggle('stp-active', p.dataset.mod === state.searchFilter);
-      });
-      updateResults();
-    });
-
-    inputEl.addEventListener('input', updateResults);
-    updateResults();
-    setTimeout(() => inputEl.focus(), 60);
-  }
-
-  // --------------------------------------------------------------------------
-  // 模組三：💱 隨手匯率＆退稅計算機
-  // --------------------------------------------------------------------------
-  function renderCalcModal() {
-    const vm = state.vm;
-    const rates = vm.availableRates || { TWD: 1, JPY: 0.212, KRW: 0.0235, USD: 31.5, THB: 0.88, EUR: 34.2, HKD: 4.02, GBP: 40.1, CNY: 4.35 };
-    const currList = (vm.currencyList || []).filter(c => c.code !== 'TWD');
-    const currencies = currList.length > 0 ? currList : [
-      { code: 'JPY', name: '日圓', flag: '🇯🇵' },
-      { code: 'KRW', name: '韓元', flag: '🇰🇷' },
-      { code: 'USD', name: '美金', flag: '🇺🇸' },
-      { code: 'THB', name: '泰銖', flag: '🇹🇭' },
-      { code: 'EUR', name: '歐元', flag: '🇪🇺' },
-      { code: 'HKD', name: '港幣', flag: '🇭🇰' }
-    ];
-
-    // 首次開啟時依目的地自動帶入幣別
-    if (!state.calcCurrencyInitialized) {
-      state.calcCurrency = detectDefaultCurrency(vm.tripData?.destination);
-      state.calcCurrencyInitialized = true;
-    }
-
-    const activeRate = state.calcCustomRate !== null ? state.calcCustomRate : (rates[state.calcCurrency] || 0.212);
-
-    modalHostEl.innerHTML = `
-      <div class="stp-backdrop" id="stp-backdrop">
-        <div class="stp-modal">
-          <div class="stp-modal-head" style="background:linear-gradient(135deg,#0284c7,#2563eb);">
-            <h3 class="stp-modal-title">💱 隨手匯率 ＆ 退稅計算機</h3>
-            <button type="button" class="stp-close-btn" id="stp-modal-close">✕</button>
-          </div>
-          <div class="stp-modal-body">
-            <!-- 幣別選擇 -->
-            <div style="font-size:11px;font-weight:800;color:#64748b;margin-bottom:6px;">選擇外幣幣別（自動連動系統即時匯率）</div>
-            <div class="stp-pill-row" id="stp-curr-pills">
-              ${currencies.map(c => `
-                <button type="button" class="stp-pill ${c.code === state.calcCurrency ? 'stp-active' : ''}" data-curr="${esc(c.code)}">
-                  ${esc(c.flag)} ${esc(c.code)}
-                </button>
-              `).join('')}
-            </div>
-
-            <!-- 匯率微調與金額輸入 -->
-            <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;">
-              <div style="flex:1;">
-                <label style="display:block;font-size:11px;font-weight:800;color:#64748b;margin-bottom:4px;">輸入外幣標價 (<span id="stp-curr-label">${esc(state.calcCurrency)}</span>)</label>
-                <input type="number" inputmode="decimal" id="stp-calc-amount" class="stp-input" placeholder="例如：3980" value="${esc(state.calcAmount)}">
-              </div>
-              <div style="width:112px;">
-                <label style="display:block;font-size:11px;font-weight:800;color:#64748b;margin-bottom:4px;">即時匯率</label>
-                <input type="number" step="0.0001" id="stp-calc-rate" class="stp-input" style="font-size:13px;padding:10px 8px;text-align:center;" value="${esc(activeRate)}">
-              </div>
-            </div>
-
-            <!-- 快速累加金額鍵 -->
-            <div class="stp-pill-row" id="stp-quick-add">
-              <button type="button" class="stp-pill" data-add="100">+100</button>
-              <button type="button" class="stp-pill" data-add="500">+500</button>
-              <button type="button" class="stp-pill" data-add="1000">+1,000</button>
-              <button type="button" class="stp-pill" data-add="5000">+5,000</button>
-              <button type="button" class="stp-pill" data-add="10000">+1萬</button>
-              <button type="button" class="stp-pill" data-add="clear" style="color:#dc2626;border-color:#fecaca;background:#fef2f2;">歸零</button>
-            </div>
-
-            <!-- 退稅 / 折扣切換 -->
-            <div style="font-size:11px;font-weight:800;color:#64748b;margin-bottom:6px;">免稅 / 折扣試算</div>
-            <div class="stp-pill-row" id="stp-tax-pills">
-              <button type="button" class="stp-pill ${state.calcTaxMode === 'none' ? 'stp-active' : ''}" data-tax="none">原價</button>
-              <button type="button" class="stp-pill ${state.calcTaxMode === 'tax10' ? 'stp-active' : ''}" data-tax="tax10">🏷️ 退稅 10%</button>
-              <button type="button" class="stp-pill ${state.calcTaxMode === 'tax8' ? 'stp-active' : ''}" data-tax="tax8">🍱 退稅 8%</button>
-              <button type="button" class="stp-pill ${state.calcTaxMode === 'disc95' ? 'stp-active' : ''}" data-tax="disc95">95折</button>
-              <button type="button" class="stp-pill ${state.calcTaxMode === 'disc90' ? 'stp-active' : ''}" data-tax="disc90">9折</button>
-            </div>
-
-            <!-- 多人分攤 -->
-            <div style="display:flex;align-items:center;justify-content:space-between;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:8px 12px;">
-              <span style="font-size:12px;font-weight:800;color:#334155;">👥 多人分攤（除以幾人）</span>
-              <div style="display:flex;align-items:center;gap:6px;">
-                <button type="button" class="stp-pill" id="stp-split-minus" style="padding:3px 10px;">－</button>
-                <span id="stp-split-val" style="font-size:15px;font-weight:900;min-width:24px;text-align:center;">${state.calcSplit}</span>
-                <button type="button" class="stp-pill" id="stp-split-plus" style="padding:3px 10px;">＋</button>
-              </div>
-            </div>
-
-            <!-- 試算結果大字看板 -->
-            <div class="stp-calc-result-box">
-              <div class="stp-calc-sub" id="stp-calc-desc">約合新台幣 (TWD)</div>
-              <div class="stp-calc-twd" id="stp-calc-twd">NT$ 0</div>
-              <div class="stp-calc-sub" id="stp-calc-extra" style="margin-top:4px;color:#93c5fd;"></div>
-            </div>
-          </div>
-        </div>
-      </div>
-    `;
-
-    document.getElementById('stp-backdrop').addEventListener('click', (e) => {
-      if (e.target.id === 'stp-backdrop') closeModal();
-    });
-    document.getElementById('stp-modal-close').addEventListener('click', closeModal);
-
-    const amountEl = document.getElementById('stp-calc-amount');
-    const rateEl = document.getElementById('stp-calc-rate');
-    const currLabelEl = document.getElementById('stp-curr-label');
-    const twdEl = document.getElementById('stp-calc-twd');
-    const descEl = document.getElementById('stp-calc-desc');
-    const extraEl = document.getElementById('stp-calc-extra');
-    const splitValEl = document.getElementById('stp-split-val');
-
-    function recompute() {
-      const raw = parseFloat(amountEl.value) || 0;
-      const rate = parseFloat(rateEl.value) || 0;
-      state.calcAmount = amountEl.value;
-
-      let adjustedForeign = raw;
-      let modeText = '原價換算';
-      if (state.calcTaxMode === 'tax10') { adjustedForeign = raw / 1.1; modeText = '扣除 10% 消費稅後'; }
-      else if (state.calcTaxMode === 'tax8') { adjustedForeign = raw / 1.08; modeText = '扣除 8% 食品稅後'; }
-      else if (state.calcTaxMode === 'disc95') { adjustedForeign = raw * 0.95; modeText = '95 折優惠後'; }
-      else if (state.calcTaxMode === 'disc90') { adjustedForeign = raw * 0.90; modeText = '9 折優惠後'; }
-
-      const totalTWD = Math.round(adjustedForeign * rate);
-      const perPersonTWD = state.calcSplit > 1 ? Math.round(totalTWD / state.calcSplit) : totalTWD;
-
-      descEl.textContent = `${modeText}（1 ${state.calcCurrency} ≈ ${rate} TWD）`;
-      twdEl.textContent = `NT$ ${totalTWD.toLocaleString('zh-TW')}`;
-
+// ... existing code ...
       const extras = [];
       if (state.calcTaxMode !== 'none' && raw > 0) {
         const savedTWD = Math.round((raw - adjustedForeign) * rate);
@@ -2022,194 +848,11 @@
       if (state.calcSplit > 1 && raw > 0) {
         extras.push(`👥 平均每人：NT$ ${perPersonTWD.toLocaleString('zh-TW')} / 人`);
       }
-      extraEl.textContent = extras.join(' ｜ ');
+      extraEl.innerHTML = extras.map(line => `<div class="stp-calc-extra-line">${esc(line)}</div>`).join('');
     }
 
     // 綁定幣別切換
-    document.getElementById('stp-curr-pills').addEventListener('click', (e) => {
-      const btn = e.target.closest('[data-curr]');
-      if (!btn) return;
-      state.calcCurrency = btn.dataset.curr;
-      state.calcCustomRate = null;
-      currLabelEl.textContent = state.calcCurrency;
-      rateEl.value = rates[state.calcCurrency] || 1;
-      document.querySelectorAll('#stp-curr-pills .stp-pill').forEach(p => {
-        p.classList.toggle('stp-active', p.dataset.curr === state.calcCurrency);
-      });
-      recompute();
-    });
-
-    // 綁定快速加金額
-    document.getElementById('stp-quick-add').addEventListener('click', (e) => {
-      const btn = e.target.closest('[data-add]');
-      if (!btn) return;
-      if (btn.dataset.add === 'clear') {
-        amountEl.value = '';
-      } else {
-        const cur = parseFloat(amountEl.value) || 0;
-        amountEl.value = String(cur + Number(btn.dataset.add));
-      }
-      recompute();
-    });
-
-    // 綁定退稅/折扣切換
-    document.getElementById('stp-tax-pills').addEventListener('click', (e) => {
-      const btn = e.target.closest('[data-tax]');
-      if (!btn) return;
-      state.calcTaxMode = btn.dataset.tax;
-      document.querySelectorAll('#stp-tax-pills .stp-pill').forEach(p => {
-        p.classList.toggle('stp-active', p.dataset.tax === state.calcTaxMode);
-      });
-      recompute();
-    });
-
-    // 綁定人數分攤
-    document.getElementById('stp-split-minus').addEventListener('click', () => {
-      state.calcSplit = Math.max(1, state.calcSplit - 1);
-      splitValEl.textContent = state.calcSplit;
-      recompute();
-    });
-    document.getElementById('stp-split-plus').addEventListener('click', () => {
-      state.calcSplit = Math.min(20, state.calcSplit + 1);
-      splitValEl.textContent = state.calcSplit;
-      recompute();
-    });
-
-    amountEl.addEventListener('input', recompute);
-    rateEl.addEventListener('input', () => {
-      state.calcCustomRate = parseFloat(rateEl.value) || 0;
-      recompute();
-    });
-
-    recompute();
-    setTimeout(() => amountEl.focus(), 60);
-  }
-
-  // --------------------------------------------------------------------------
-  // 模組四：📋 重要資訊一鍵速抄卡 (叫車/報關/櫃檯報到超方便)
-  // --------------------------------------------------------------------------
-  function renderCopyModal() {
-    const t = state.vm.tripData || {};
-    const groups = [];
-
-    // 去重收集器：忽略前後空白、多餘空格/換行與英文字母大小寫，重複項目只保留第一筆
-    const createUniqueCollector = () => {
-      const items = [];
-      const seen = new Set();
-      return {
-        items,
-        add(label, value) {
-          if (value === null || value === undefined) return;
-          const cleanVal = String(value).trim();
-          if (!cleanVal) return;
-          const key = cleanVal.replace(/\s+/g, ' ').toLowerCase();
-          if (seen.has(key)) return;
-          seen.add(key);
-          items.push({ label, value: cleanVal });
-        }
-      };
-    };
-
-    // 1. 住宿資訊 (中英文名、地址、電話，重複入住的相同資料只保留一筆)
-    if (Array.isArray(t.accommodations) && t.accommodations.length > 0) {
-      const col = createUniqueCollector();
-      t.accommodations.forEach(h => {
-        const prefix = (h.name || '住宿').trim();
-        col.add(`${prefix} · 英文飯店名`, h.nameEn);
-        col.add(`${prefix} · 地址`, h.address);
-        col.add(`${prefix} · 電話`, h.phone);
-        col.add(`${prefix} · 訂房代號`, h.bookingRef);
-      });
-      if (col.items.length > 0) groups.push({ title: '🏨 飯店名稱、地址與電話', items: col.items });
-    }
-
-    // 2. 航班訂位代號 / 單號 (去回程同代號也自動合併保留一筆)
-    if (Array.isArray(t.flights) && t.flights.length > 0) {
-      const col = createUniqueCollector();
-      t.flights.forEach(f => {
-        const tag = `${f.bound || '航班'} ${f.depCode || ''}→${f.arrCode || ''}`.trim();
-        col.add(`${tag} · 訂位代號/班號`, f.bookingRef);
-        if (state.vm.isOwner) col.add(`${tag} · 訂單編號`, f.orderNo);
-      });
-      if (col.items.length > 0) groups.push({ title: '✈️ 航班訂位代號', items: col.items });
-    }
-
-    // 3. 交通票券與租車 (相同營業所地址、電話或確認碼只保留一筆)
-    if (Array.isArray(t.transports) && t.transports.length > 0) {
-      const col = createUniqueCollector();
-      t.transports.forEach(tr => {
-        const tag = (tr.name || tr.type || '交通').trim();
-        col.add(`${tag} · 確認/訂位編號`, tr.bookingRef);
-        col.add(`${tag} · 訂單/座位`, tr.orderNo);
-        col.add(`${tag} · 取車營業所地址`, tr.depAddress);
-        col.add(`${tag} · 營業所電話`, tr.depPhone);
-      });
-      if (col.items.length > 0) groups.push({ title: '🚅 交通票券 ＆ 租車確認碼', items: col.items });
-    }
-
-    // 4. 入境卡小抄與緊急電話
-    if (t.emergencyInfo) {
-      const em = t.emergencyInfo;
-      const col = createUniqueCollector();
-      col.add('入境卡 · 抵達航班號', em.flightNo);
-      col.add('入境卡 · 第一晚飯店名稱', em.hotelName);
-      col.add('入境卡 · 第一晚飯店地址', em.hotelAddress);
-      col.add('入境卡 · 第一晚飯店電話', em.hotelPhone);
-      col.add('🆘 旅平險與救援資訊', em.insuranceInfo);
-      if (col.items.length > 0) groups.push({ title: '🛂 入境卡小抄 ＆ 緊急資訊', items: col.items });
-    }
-
-    const bodyContent = groups.length === 0
-      ? `<div style="text-align:center;padding:36px 14px;color:#94a3b8;font-weight:800;font-size:13px;">
-           目前尚未填寫飯店地址、電話或航班訂位代號喔！<br>填寫後這裡就會自動整理成一鍵複製清單。
-         </div>`
-      : groups.map((g, gIdx) => `
-          <div class="stp-copy-group">
-            <div class="stp-copy-group-title">${esc(g.title)}</div>
-            ${g.items.map((it, iIdx) => `
-              <div class="stp-copy-card">
-                <div class="stp-copy-info">
-                  <div class="stp-copy-lbl">${esc(it.label)}</div>
-                  <div class="stp-copy-val">${esc(it.value)}</div>
-                </div>
-                <button type="button" class="stp-copy-btn" data-g="${gIdx}" data-i="${iIdx}">📋 複製</button>
-              </div>
-            `).join('')}
-          </div>
-        `).join('');
-
-    modalHostEl.innerHTML = `
-      <div class="stp-backdrop" id="stp-backdrop">
-        <div class="stp-modal">
-          <div class="stp-modal-head" style="background:linear-gradient(135deg,#059669,#0d9488);">
-            <h3 class="stp-modal-title">📋 重要資訊一鍵速抄卡</h3>
-            <button type="button" class="stp-close-btn" id="stp-modal-close">✕</button>
-          </div>
-          <div class="stp-modal-body" id="stp-copy-list">
-            <p style="font-size:11px;font-weight:700;color:#64748b;margin:0 0 12px;">
-              叫計程車、查 Uber、填入境卡或報到時，點一下即可直接複製文字！
-            </p>
-            ${bodyContent}
-          </div>
-        </div>
-      </div>
-    `;
-
-    document.getElementById('stp-backdrop').addEventListener('click', (e) => {
-      if (e.target.id === 'stp-backdrop') closeModal();
-    });
-    document.getElementById('stp-modal-close').addEventListener('click', closeModal);
-
-    const listEl = document.getElementById('stp-copy-list');
-    listEl.addEventListener('click', (e) => {
-      const btn = e.target.closest('.stp-copy-btn');
-      if (!btn) return;
-      const g = groups[Number(btn.dataset.g)];
-      const item = g && g.items[Number(btn.dataset.i)];
-      if (item) copyTextSafe(item.value, item.label);
-    });
-  }
-
+// ... existing code ...
   // --------------------------------------------------------------------------
   // 模組五（方案 A）：🚆 日系乘換案內風「點對點轉乘導航票卡」
   // --------------------------------------------------------------------------
@@ -2234,9 +877,9 @@
 
     const stepsHtml = steps.length > 0
       ? `
-        <div style="font-size:11px;font-weight:900;color:#475569;margin-bottom:10px;display:flex;align-items:center;justify-content:space-between;">
-          <span>🚏 詳細轉乘步驟指引</span>
-          <span style="background:${theme.soft};color:${theme.text};border:1px solid ${theme.border};padding:1px 8px;border-radius:999px;font-size:10px;">共 ${steps.length} 步驟</span>
+        <div style="font-size:11.5px;font-weight:900;color:#475569;margin-bottom:10px;display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <span style="white-space:nowrap;">🚏 詳細轉乘步驟指引</span>
+          <span style="background:${theme.soft};color:${theme.text};border:1px solid ${theme.border};padding:1px 8px;border-radius:999px;font-size:10px;white-space:nowrap;">共 ${steps.length} 步驟</span>
         </div>
         <div class="stp-step-list">
           ${steps.map((st, idx) => `
@@ -2249,10 +892,10 @@
         </div>
       `
       : `
-        <div style="background:${theme.soft};border:1px dashed ${theme.border};border-radius:14px;padding:14px;text-align:center;">
+        <div style="background:${theme.soft};border:1px dashed ${theme.border};border-radius:14px;padding:13px 12px;text-align:center;">
           <div style="font-size:13px;font-weight:900;color:${theme.text};">💡 尚未填寫細部轉乘步驟</div>
-          <div style="font-size:11px;font-weight:700;color:#64748b;margin-top:4px;line-height:1.5;">
-            可直接點下方按鈕開啟 Google Maps 查詢即時班次與路線；<br>若想自訂月台／出口筆記，可在編輯模式的「📝 備註」中補充！
+          <div style="font-size:11.5px;font-weight:700;color:#64748b;margin-top:5px;line-height:1.55;">
+            可點下方開啟 Google Maps 查詢即時路線；<br>想補記月台或出口，可在編輯模式「📝 備註」新增。
           </div>
         </div>
       `;
@@ -2261,9 +904,9 @@
       <div class="stp-backdrop" id="stp-backdrop">
         <div class="stp-modal">
           <div class="stp-modal-head" style="background:${theme.grad};">
-            <div>
-              <div style="font-size:10px;font-weight:800;opacity:0.88;letter-spacing:0.6px;">
-                DAY ${dayIdx + 1} · ${(esc((day.dateStr || '').split(' ')[0]))} · TRANSIT PASS
+            <div style="min-width:0;">
+              <div style="font-size:10.5px;font-weight:800;opacity:0.9;letter-spacing:0.4px;white-space:nowrap;">
+                DAY ${dayIdx + 1} · ${esc((day.dateStr || '').split(' ')[0])}
               </div>
               <h3 class="stp-modal-title" style="margin-top:2px;">
                 <span>${theme.icon}</span>
@@ -2279,25 +922,28 @@
               <div class="stp-ticket-route">
                 <div class="stp-ticket-end">
                   <div class="stp-ticket-dot" style="background:${theme.accent};color:${theme.accent};"></div>
-                  <span class="stp-ticket-time">出發 ${esc(fromItem.endTime || fromItem.startTime || '--:--')}</span>
-                  <div class="stp-ticket-place">${esc(fromItem.activity || '起點景點')}</div>
+                  <div class="stp-ticket-end-body">
+                    <span class="stp-ticket-time">出發 ${esc(fromItem.endTime || fromItem.startTime || '--:--')}</span>
+                    <div class="stp-ticket-place">${esc(fromItem.activity || '起點景點')}</div>
+                  </div>
                 </div>
 
                 <div class="stp-ticket-rail-wrap">
                   <div class="stp-ticket-vrail ${theme.railStyle === 'dashed' ? 'stp-dashed' : ''}"
                        style="${theme.railStyle === 'dashed' ? `border-left-color:${theme.accent};` : `background:${theme.accent};`}"></div>
                   <div class="stp-ticket-pill" style="background:${theme.soft};border-color:${theme.border};color:${theme.text};">
-                    <span style="font-size:16px;">${theme.icon}</span>
+                    <span>${theme.icon}</span>
                     <span>${esc(theme.label)}</span>
-                    <span style="opacity:0.4;">|</span>
-                    <span>⏱️ ${esc(formatDurationCN(transit.duration))}</span>
+                    <span class="stp-ticket-dur-chip" style="color:${theme.text};border:1px solid ${theme.border};">⏱️ ${esc(formatDurationCN(transit.duration))}</span>
                   </div>
                 </div>
 
                 <div class="stp-ticket-end">
                   <div class="stp-ticket-dot" style="background:#ffffff;color:${theme.accent};"></div>
-                  <span class="stp-ticket-time" style="background:${theme.soft};color:${theme.text};">抵達 ${esc(toItem.startTime || '--:--')}</span>
-                  <div class="stp-ticket-place">${esc(toItem.activity || '終點景點')}</div>
+                  <div class="stp-ticket-end-body">
+                    <span class="stp-ticket-time" style="background:${theme.soft};color:${theme.text};">抵達 ${esc(toItem.startTime || '--:--')}</span>
+                    <div class="stp-ticket-place">${esc(toItem.activity || '終點景點')}</div>
+                  </div>
                 </div>
               </div>
 
@@ -2310,7 +956,7 @@
 
                 <div class="stp-ticket-actions">
                   <a href="${esc(dirUrl)}" target="_blank" rel="noopener noreferrer" class="stp-btn-primary" style="background:${theme.grad};">
-                    <span>🗺️</span><span>Google Maps 路線導航</span>
+                    <span>🗺️</span><span>Google Maps</span>
                   </a>
                   <button type="button" id="stp-ticket-to-daymap" class="stp-btn-secondary">
                     <span>🚆</span><span>本日總動線</span>
@@ -2323,7 +969,7 @@
           <!-- 底部前後段切換列 -->
           <div class="stp-ticket-nav">
             <button type="button" id="stp-seg-prev" class="stp-nav-btn" ${segIdx <= 0 ? 'disabled' : ''}>◀ 上一段</button>
-            <span style="font-size:12px;font-weight:900;color:#475569;">第 ${segIdx + 1} / ${totalSegs} 段移動</span>
+            <span style="font-size:12px;font-weight:900;color:#475569;white-space:nowrap;">第 ${segIdx + 1} / ${totalSegs} 段</span>
             <button type="button" id="stp-seg-next" class="stp-nav-btn" ${segIdx >= totalSegs - 1 ? 'disabled' : ''}>下一段 ▶</button>
           </div>
         </div>
@@ -2346,7 +992,7 @@
   }
 
   // --------------------------------------------------------------------------
-  // 模組六（方案 B）：🗺️ 整日電車路線動線總覽圖
+  // 模組六（方案 B）：🗺️ 整日電車路線動線總覽圖（手機寬度最佳化）
   // --------------------------------------------------------------------------
   function renderRouteMapModal() {
     const vm = state.vm;
@@ -2393,7 +1039,7 @@
           ? `<img src="${esc(item.images[0])}" class="stp-station-thumb" alt="">`
           : '';
         const mapBtnHtml = item.map
-          ? `<a href="${esc(item.map)}" target="_blank" rel="noopener noreferrer" class="stp-mini-btn" style="background:#eff6ff;color:#2563eb;border:1px solid #bfdbfe;" title="開啟景點地圖">📍</a>`
+          ? `<a href="${esc(item.map)}" target="_blank" rel="noopener noreferrer" class="stp-mini-btn" style="background:#eff6ff;color:#2563eb;border:1px solid #bfdbfe;padding:6px 8px;" title="開啟景點地圖">📍</a>`
           : '';
 
         timelineHtml += `
@@ -2415,8 +1061,16 @@
           const theme = getTransitTheme(tr.method, tr.customMethod);
           const dirUrl = buildMapsDirUrl(item, items[i + 1], tr.method, vm.tripData?.destination);
           const steps = Array.isArray(tr.steps) ? tr.steps.filter(s => s && s.text) : [];
-          const stepsPreview = steps.length > 0
-            ? `<div class="stp-seg-steps-preview">${steps.map(s => `${esc(s.icon || '🚶')} ${esc(s.text)}`).join(' <span style="opacity:0.45;">➔</span> ')}</div>`
+          // 每個轉乘步驟明確獨立換行，不黏在一起
+          const stepsHtml = steps.length > 0
+            ? `<div class="stp-seg-steps-list">
+                ${steps.map(s => `
+                  <div class="stp-seg-step-line">
+                    <span style="flex-shrink:0;">${esc(s.icon || '🚶')}</span>
+                    <span>${esc(s.text)}</span>
+                  </div>
+                `).join('')}
+               </div>`
             : '';
 
           timelineHtml += `
@@ -2424,18 +1078,18 @@
               <div class="stp-seg-rail ${theme.railStyle === 'dashed' ? 'stp-dashed' : ''}"
                    style="${theme.railStyle === 'dashed' ? `border-left-color:${theme.accent};` : `background:${theme.accent};`}"></div>
               <div class="stp-seg-card" data-open-seg="${i}" style="background:${theme.soft};border-color:${theme.border};">
-                <div class="stp-seg-top">
+                <div class="stp-seg-head">
                   <div class="stp-seg-title" style="color:${theme.text};">
-                    <span style="font-size:15px;">${theme.icon}</span>
+                    <span>${theme.icon}</span>
                     <span>${esc(theme.label)}</span>
-                    <span style="background:#ffffff;color:${theme.text};border:1px solid ${theme.border};padding:1px 7px;border-radius:999px;font-size:11px;">${esc(formatDurationCN(tr.duration))}</span>
                   </div>
-                  <div class="stp-seg-actions">
-                    <button type="button" class="stp-mini-btn" data-open-seg="${i}" style="background:${theme.accent};color:#ffffff;">🎫 票卡</button>
-                    <a href="${esc(dirUrl)}" target="_blank" rel="noopener noreferrer" class="stp-mini-btn" data-stop-card="1" style="background:#ffffff;color:#1d4ed8;border:1px solid #bfdbfe;">🧭 導航</a>
-                  </div>
+                  <span class="stp-seg-dur" style="color:${theme.text};border-color:${theme.border};">⏱️ ${esc(formatDurationCN(tr.duration))}</span>
                 </div>
-                ${stepsPreview}
+                ${stepsHtml}
+                <div class="stp-seg-footer">
+                  <button type="button" class="stp-mini-btn" data-open-seg="${i}" style="background:${theme.accent};color:#ffffff;">🎫 票卡</button>
+                  <a href="${esc(dirUrl)}" target="_blank" rel="noopener noreferrer" class="stp-mini-btn" data-stop-card="1" style="background:#ffffff;color:#1d4ed8;border:1px solid #bfdbfe;">🗺️ Google Maps</a>
+                </div>
               </div>
             </div>
           `;
@@ -2443,7 +1097,7 @@
       });
 
       if (items.length === 1) {
-        timelineHtml += `<div style="text-align:center;font-size:11px;font-weight:700;color:#64748b;margin-top:10px;">本日目前只有 1 個景點，新增第 2 個景點後即會自動繪製交通動線！</div>`;
+        timelineHtml += `<div style="text-align:center;font-size:11.5px;font-weight:700;color:#64748b;margin-top:10px;">本日目前只有 1 個景點，新增第 2 個景點後就會自動繪製動線！</div>`;
       }
     }
 
@@ -2451,10 +1105,13 @@
       <div class="stp-backdrop" id="stp-backdrop">
         <div class="stp-modal" style="max-width:540px;">
           <div class="stp-modal-head" style="background:linear-gradient(135deg,#1e293b,#0f172a);">
-            <div>
+            <div style="min-width:0;">
               <h3 class="stp-modal-title">🚆 整日電車路線動線圖</h3>
-              <div style="font-size:11px;font-weight:700;color:#94a3b8;margin-top:2px;">
-                Day ${dayIdx + 1} · ${esc(day.dateStr || '')}（點擊任一段交通可開啟轉乘票卡）
+              <div style="font-size:11px;font-weight:700;color:#cbd5e1;margin-top:3px;white-space:nowrap;">
+                Day ${dayIdx + 1} · ${esc(day.dateStr || '')}
+              </div>
+              <div style="font-size:10px;font-weight:700;color:#94a3b8;margin-top:1px;">
+                點擊任一段交通可開啟轉乘票卡
               </div>
             </div>
             <button type="button" class="stp-close-btn" id="stp-modal-close">✕</button>
@@ -2471,20 +1128,20 @@
               `).join('')}
             </div>
 
-            <!-- 移動體力儀表板 -->
+            <!-- 移動體力儀表板（手機寬度強制單行不跨行） -->
             <div class="stp-route-dash">
               <div class="stp-dash-grid">
                 <div class="stp-dash-cell">
                   <div class="stp-dash-lbl">⏱️ 本日總移動</div>
-                  <div class="stp-dash-val">${esc(totalMin > 0 ? formatDurationCN(totalMin) : '0 分鐘')}</div>
+                  <div class="stp-dash-val">${esc(formatDurationCompact(totalMin))}</div>
                 </div>
                 <div class="stp-dash-cell">
                   <div class="stp-dash-lbl">🚶 累積步行</div>
-                  <div class="stp-dash-val" style="color:${walkMin >= 60 ? '#fca5a5' : '#6ee7b7'};">${esc(walkMin > 0 ? formatDurationCN(walkMin) : '0 分鐘')}</div>
+                  <div class="stp-dash-val" style="color:${walkMin >= 60 ? '#fca5a5' : '#6ee7b7'};">${esc(formatDurationCompact(walkMin))}</div>
                 </div>
                 <div class="stp-dash-cell">
                   <div class="stp-dash-lbl">🚆 乘車 / 開車</div>
-                  <div class="stp-dash-val" style="color:#93c5fd;">${esc(rideMin > 0 ? formatDurationCN(rideMin) : '0 分鐘')}</div>
+                  <div class="stp-dash-val" style="color:#93c5fd;">${esc(formatDurationCompact(rideMin))}</div>
                 </div>
               </div>
               ${totalMin > 0 ? `
@@ -2492,10 +1149,11 @@
                   <div style="width:${walkPct}%;background:#34d399;"></div>
                   <div style="width:${ridePct}%;background:#60a5fa;"></div>
                 </div>
-                <div style="display:flex;justify-content:space-between;font-size:10px;font-weight:700;color:#94a3b8;margin-top:5px;">
-                  <span>🟢 步行佔比 ${walkPct}%${walkMin >= 60 ? '（今天走比較多，記得穿好走的鞋👟）' : ''}</span>
-                  <span>🔵 交通工具 ${ridePct}%（共 ${segCount} 段）</span>
+                <div class="stp-ratio-meta">
+                  <span>🟢 步行 ${walkPct}%</span>
+                  <span>🔵 乘車 ${ridePct}% · 共 ${segCount} 段</span>
                 </div>
+                ${walkMin >= 60 ? `<div class="stp-walk-tip">👟 今天累積步行較多，建議穿好走的鞋！</div>` : ''}
               ` : ''}
             </div>
 
@@ -2535,193 +1193,940 @@
     }
   }
 
+  // --------------------------------------------------------------------------
+  // 模組七：📄 飛航離線手冊 (PDF) 美學重排引擎
+  // 特色：徹底隱藏所有網址、省略空欄位、清楚分行分層，電腦/平板/手機/A4 列印全自適應
+  // --------------------------------------------------------------------------
+  function generateEnhancedOfflinePdf() {
+    const vm = state.vm;
+    if (!vm || !vm.tripData) return;
+
+    const opts = vm.pdfOptions || { imageMode: 'light', sections: {} };
+    const sec = opts.sections || {};
+    const imgMode = opts.imageMode || 'light';
+    const includeVouchers = imgMode === 'light' || imgMode === 'full';
+    const includePhotos = imgMode === 'full';
+    const t = vm.tripData;
+    const themeColor = t.themeColor || '#0284c7';
+
+    const anySelected = Object.values(sec).some(Boolean);
+    if (!anySelected) {
+      if (typeof vm.customAlert === 'function') vm.customAlert('請至少勾選一個要匯出的模組喔！');
+      else showToast('⚠️ 請至少勾選一個要匯出的模組', { duration: 2500 });
+      return;
+    }
+
+    const fmtDateRange = typeof vm.formatDateRange === 'function'
+      ? vm.formatDateRange(t.startDate, t.endDate)
+      : (t.startDate && t.endDate ? `${t.startDate.replace(/-/g, '/')} ~ ${t.endDate.replace(/-/g, '/')}` : '');
+
+    const fmtCurrency = (val, code) => {
+      if (typeof vm.formatCurrency === 'function') return vm.formatCurrency(val, code);
+      return `${code || 'TWD'} ${Number(val || 0).toLocaleString('zh-TW')}`;
+    };
+
+    const calcNights = (range) => {
+      if (!range || !range.includes(' 至 ')) return '';
+      if (typeof vm.calculateNights === 'function') return vm.calculateNights(range);
+      return '';
+    };
+
+    let bodyHtml = '';
+
+    // 1. 封面與旅程總覽
+    if (sec.overview) {
+      const members = Array.isArray(t.memberList) ? t.memberList : [];
+      const membersHtml = members.length > 0
+        ? `<div class="cover-members">
+            <div class="cover-sub-lbl">同行成員</div>
+            <div class="chip-wrap">${members.map(m => `<span class="cover-chip">${esc(m.avatar || '🧑')} ${esc(m.name || '未命名')}</span>`).join('')}</div>
+           </div>`
+        : '';
+      const metaRows = [];
+      if (t.destination) metaRows.push(`<div class="cover-meta-line"><span>📍</span><span>${esc(t.destination)}</span></div>`);
+      if (fmtDateRange) metaRows.push(`<div class="cover-meta-line"><span>📅</span><span>${esc(fmtDateRange)}（共 ${t.itinerary?.length || 0} 天）</span></div>`);
+      if (vm.companionSummaryText) metaRows.push(`<div class="cover-meta-line"><span>👥</span><span>${esc(vm.companionSummaryText)}</span></div>`);
+
+      bodyHtml += `
+        <section class="cover-card avoid-break">
+          <div class="cover-badge">✈️ 飛航離線旅遊手冊</div>
+          <h1 class="cover-title">${esc(t.tripName || '我的旅遊計畫')}</h1>
+          <div class="cover-meta">${metaRows.join('')}</div>
+          ${membersHtml}
+          <div class="cover-foot">離線版產生時間：${esc(new Date().toLocaleString('zh-TW', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }))}</div>
+        </section>
+      `;
+    }
+
+    // 2. 航班資訊
+    if (sec.flights && Array.isArray(t.flights) && t.flights.length > 0) {
+      const cards = t.flights.map(f => {
+        const paxList = Array.isArray(f.passengers) ? f.passengers.filter(p => p && (p.name || p.seat || p.baggage)) : [];
+        const paxHtml = paxList.length > 0
+          ? `<div class="sub-block">
+              <div class="sub-label">👥 旅客座位與行李</div>
+              <div class="pax-grid">
+                ${paxList.map(p => `
+                  <div class="pax-item">
+                    <div class="pax-name">${esc(p.avatar || '🧑')} ${esc(p.name || '旅客')}</div>
+                    <div class="pax-detail">
+                      ${p.seat ? `<span class="mono-pill">💺 ${esc(p.seat)}</span>` : ''}
+                      ${p.baggage ? `<span class="mono-pill">💼 ${esc(p.baggage)}</span>` : ''}
+                    </div>
+                  </div>
+                `).join('')}
+              </div>
+             </div>`
+          : '';
+
+        const imgHtml = includeVouchers && Array.isArray(f.images) && f.images.length > 0
+          ? `<div class="sub-block"><div class="sub-label">🧾 航班憑證</div><div class="img-grid">${f.images.map(src => `<img src="${esc(src)}" class="voucher-img" alt="" />`).join('')}</div></div>`
+          : '';
+
+        const refs = [];
+        if (f.bookingRef) refs.push(`<span class="mono-pill">代號 ${esc(f.bookingRef)}</span>`);
+        if (vm.isOwner && f.orderNo) refs.push(`<span class="mono-pill">單號 ${esc(f.orderNo)}</span>`);
+
+        return `
+          <div class="card avoid-break">
+            <div class="card-head-stack">
+              <div class="card-head-main">
+                <span class="tag">${esc(f.bound || '去程')}</span>
+                ${f.depDate ? `<strong class="nowrap">${esc(f.depDate)}</strong>` : ''}
+                ${f.airline ? `<span class="head-sub">${esc(f.airline)}</span>` : ''}
+              </div>
+              ${refs.length > 0 ? `<div class="chip-wrap">${refs.join('')}</div>` : ''}
+            </div>
+
+            <div class="flight-route">
+              <div class="flight-end">
+                <div class="airport-code">${esc(f.depCode || '---')}</div>
+                ${f.depLoc ? `<div class="airport-name">${esc(f.depLoc)}</div>` : ''}
+                <div class="big-time">${esc(f.depTime || '--:--')}</div>
+              </div>
+              <div class="flight-mid">
+                ${f.duration ? `<div class="flight-dur">${esc(f.duration)}</div>` : ''}
+                <div class="flight-line">
+                  <span class="flight-dash"></span>
+                  <span class="flight-plane">✈️</span>
+                  <span class="flight-dash"></span>
+                </div>
+                ${f.aircraft ? `<div class="flight-craft">${esc(f.aircraft)}</div>` : ''}
+              </div>
+              <div class="flight-end">
+                <div class="airport-code">${esc(f.arrCode || '---')}</div>
+                ${f.arrLoc ? `<div class="airport-name">${esc(f.arrLoc)}</div>` : ''}
+                <div class="big-time">${esc(f.arrTime || '--:--')}</div>
+              </div>
+            </div>
+
+            ${paxHtml}
+            ${imgHtml}
+          </div>
+        `;
+      }).join('');
+      bodyHtml += `<section class="section"><h2 class="sec-title">✈️ 航班資訊</h2>${cards}</section>`;
+    }
+
+    // 3. 入境卡小抄 & 緊急資訊（省略未填寫欄位）
+    if (sec.emergency && t.emergencyInfo) {
+      const em = t.emergencyInfo;
+      const entryFields = [];
+      if (em.flightNo) entryFields.push(`<div class="kv-cell"><span class="lbl">抵達航班 Flight No.</span><div class="val">${esc(em.flightNo)}</div></div>`);
+      if (em.hotelPhone) entryFields.push(`<div class="kv-cell"><span class="lbl">第一晚飯店電話</span><div class="val">${esc(em.hotelPhone)}</div></div>`);
+      if (em.hotelName) entryFields.push(`<div class="kv-cell span-2"><span class="lbl">第一晚飯店名稱</span><div class="val">${esc(em.hotelName)}</div></div>`);
+      const cleanHotelAddr = nl2brClean(em.hotelAddress);
+      if (cleanHotelAddr) entryFields.push(`<div class="kv-cell span-2"><span class="lbl">第一晚飯店地址</span><div class="val">${cleanHotelAddr}</div></div>`);
+
+      const qrHtml = includeVouchers && Array.isArray(em.qrImages) && em.qrImages.length > 0
+        ? `<div class="sub-block"><div class="sub-label">📱 入境審查 / 海關申報 QR Code</div><div class="qr-grid">${em.qrImages.map(src => `<img src="${esc(src)}" class="qr-img" alt="" />`).join('')}</div></div>`
+        : '';
+
+      const sosFields = [];
+      if (em.policeTel) sosFields.push(`<div class="kv-cell"><span class="lbl">🚓 當地報警</span><div class="val danger">${esc(em.policeTel)}</div></div>`);
+      if (em.ambulanceTel) sosFields.push(`<div class="kv-cell"><span class="lbl">🚑 救護車 / 火警</span><div class="val danger">${esc(em.ambulanceTel)}</div></div>`);
+      const cleanEmbassy = stripUrls(em.embassyInfo);
+      sosFields.push(`<div class="kv-cell span-2"><span class="lbl">🇹🇼 駐外代表處 / 急難救助</span><div class="val">${esc(cleanEmbassy || '外交部旅外急難救助全球專線：+886-800-085-095')}</div></div>`);
+      const cleanInsurance = nl2brClean(em.insuranceInfo);
+      if (cleanInsurance) sosFields.push(`<div class="kv-cell span-2"><span class="lbl">🛡️ 旅平險與救援專線</span><div class="val">${cleanInsurance}</div></div>`);
+      const cleanEmMemo = nl2brClean(em.memo);
+      if (cleanEmMemo) sosFields.push(`<div class="kv-cell span-2"><span class="lbl">📝 緊急備忘</span><div class="val">${cleanEmMemo}</div></div>`);
+
+      let emCards = '';
+      if (entryFields.length > 0 || qrHtml) {
+        emCards += `<div class="card avoid-break">${entryFields.length > 0 ? `<div class="info-grid">${entryFields.join('')}</div>` : ''}${qrHtml}</div>`;
+      }
+      if (sosFields.length > 0) {
+        emCards += `<div class="card avoid-break"><div class="info-grid">${sosFields.join('')}</div></div>`;
+      }
+      if (emCards) {
+        bodyHtml += `<section class="section"><h2 class="sec-title">🛂 入境卡小抄 ＆ 緊急資訊</h2>${emCards}</section>`;
+      }
+    }
+
+    // 4. 住宿資訊（省略空白欄位、設施標籤化、濾除備註網址）
+    if (sec.accommodations && Array.isArray(t.accommodations) && t.accommodations.length > 0) {
+      const hotelCards = t.accommodations.map(h => {
+        const am = h.amenities || {};
+        const amList = [];
+        if (am.breakfast) amList.push(am.breakfastInfo ? `☕ 早餐：${stripUrls(am.breakfastInfo)}` : '☕ 含早餐');
+        if (am.hasParking) amList.push(am.parkingInfo ? `🅿️ 停車：${stripUrls(am.parkingInfo)}` : '🅿️ 免費停車');
+        if (am.wifi) amList.push('📶 免費 WiFi');
+        if (am.luggage) amList.push('🧳 可寄放行李');
+
+        const voucherHtml = includeVouchers && Array.isArray(h.bookingImages) && h.bookingImages.length > 0
+          ? `<div class="sub-block"><div class="sub-label">🧾 訂房憑證</div><div class="img-grid">${h.bookingImages.map(src => `<img src="${esc(src)}" class="voucher-img" alt="" />`).join('')}</div></div>`
+          : '';
+        const coverHtml = includePhotos && Array.isArray(h.images) && h.images.length > 0
+          ? `<img src="${esc(h.images[0])}" class="hotel-thumb" alt="" />`
+          : '';
+
+        const nightsStr = calcNights(h.dateRange);
+        const stayPills = [];
+        if (h.dateRange) stayPills.push(`<span class="chip">📅 ${esc(h.dateRange)}${nightsStr ? `（${esc(nightsStr)}）` : ''}</span>`);
+        if (h.roomType) stayPills.push(`<span class="chip">🛏️ ${esc(h.roomType)}</span>`);
+        if (h.checkInTime || h.checkOutTime) {
+          stayPills.push(`<span class="chip">🕒 入住 ${esc(h.checkInTime || '--:--')} ／ 退房 ${esc(h.checkOutTime || '--:--')}</span>`);
+        }
+
+        const fields = [];
+        const cleanAddr = nl2brClean(h.address);
+        if (cleanAddr) fields.push(`<div class="kv-cell span-2"><span class="lbl">📍 地址</span><div class="val">${cleanAddr}</div></div>`);
+        if (h.phone) fields.push(`<div class="kv-cell"><span class="lbl">📞 電話</span><div class="val">${esc(h.phone)}</div></div>`);
+        if (h.bookingRef) fields.push(`<div class="kv-cell"><span class="lbl">🔖 訂房代號</span><div class="val">${esc(h.bookingRef)}</div></div>`);
+        if (amList.length > 0) {
+          fields.push(`<div class="kv-cell span-2"><span class="lbl">✨ 飯店設施</span><div class="chip-wrap" style="margin-top:3px;">${amList.map(a => `<span class="chip chip-soft">${esc(a)}</span>`).join('')}</div></div>`);
+        }
+        const cleanMemo = nl2brClean(h.memo);
+        if (cleanMemo) fields.push(`<div class="kv-cell span-2"><span class="lbl">📝 住宿備忘</span><div class="val memo-box">${cleanMemo}</div></div>`);
+
+        return `
+          <div class="card avoid-break">
+            <div class="hotel-top">
+              <div class="hotel-head-info">
+                <div class="hotel-name">${esc(h.name || '未填寫飯店名稱')}</div>
+                ${h.nameEn ? `<div class="hotel-en">${esc(h.nameEn)}</div>` : ''}
+                ${stayPills.length > 0 ? `<div class="chip-wrap" style="margin-top:7px;">${stayPills.join('')}</div>` : ''}
+              </div>
+              ${coverHtml}
+            </div>
+            ${fields.length > 0 ? `<div class="info-grid" style="margin-top:11px;">${fields.join('')}</div>` : ''}
+            ${voucherHtml}
+          </div>
+        `;
+      }).join('');
+      bodyHtml += `<section class="section"><h2 class="sec-title">🏨 飯店與住宿</h2>${hotelCards}</section>`;
+    }
+
+    // 5. 交通票券與租車（省略空白欄位與網址）
+    if (sec.transports && Array.isArray(t.transports) && t.transports.length > 0) {
+      const transCards = t.transports.map(tr => {
+        const imgHtml = includeVouchers && Array.isArray(tr.images) && tr.images.length > 0
+          ? `<div class="sub-block"><div class="sub-label">🧾 票券與憑證</div><div class="img-grid">${tr.images.map(src => `<img src="${esc(src)}" class="voucher-img" alt="" />`).join('')}</div></div>`
+          : '';
+
+        if (tr.type === '🚗 租車') {
+          const refs = [];
+          if (tr.rentalCompany) refs.push(`<span class="mono-pill">${esc(tr.rentalCompany)}</span>`);
+          if (tr.bookingRef) refs.push(`<span class="mono-pill">確認碼 ${esc(tr.bookingRef)}</span>`);
+          if (tr.orderNo) refs.push(`<span class="mono-pill">單號 ${esc(tr.orderNo)}</span>`);
+
+          const fields = [];
+          const pickTime = [tr.depDate, tr.depTime].filter(Boolean).join(' ');
+          const dropTime = [tr.arrDate, tr.arrTime].filter(Boolean).join(' ');
+          if (pickTime || tr.depLoc) {
+            fields.push(`<div class="kv-cell"><span class="lbl">取車 Pick-up</span><div class="val">${pickTime ? `<div>${esc(pickTime)}</div>` : ''}${tr.depLoc ? `<div class="sub-val">${esc(tr.depLoc)}</div>` : ''}</div></div>`);
+          }
+          if (dropTime || tr.arrLoc) {
+            fields.push(`<div class="kv-cell"><span class="lbl">還車 Drop-off</span><div class="val">${dropTime ? `<div>${esc(dropTime)}</div>` : ''}${tr.arrLoc ? `<div class="sub-val">${esc(tr.arrLoc)}</div>` : ''}</div></div>`);
+          }
+          if (tr.carModel) {
+            const spec = [tr.seats ? `${tr.seats}人座` : '', tr.transmission || '自排'].filter(Boolean).join(' / ');
+            fields.push(`<div class="kv-cell"><span class="lbl">車型與規格</span><div class="val">${esc(tr.carModel)}${spec ? `（${esc(spec)}）` : ''}</div></div>`);
+          }
+          if (tr.driverName) fields.push(`<div class="kv-cell"><span class="lbl">駕駛姓名</span><div class="val">${esc(tr.driverName)}</div></div>`);
+
+          const branchParts = [
+            tr.branchName ? `<div><strong>${esc(tr.branchName)}</strong></div>` : '',
+            tr.depAddress ? `<div>${nl2brClean(tr.depAddress)}</div>` : '',
+            (tr.depPhone || tr.depHours) ? `<div class="sub-val">${[tr.depPhone ? `📞 ${esc(tr.depPhone)}` : '', tr.depHours ? `⏰ ${esc(tr.depHours)}` : ''].filter(Boolean).join('　')}</div>` : ''
+          ].filter(Boolean).join('');
+          if (branchParts) fields.push(`<div class="kv-cell span-2"><span class="lbl">📍 營業所資訊</span><div class="val">${branchParts}</div></div>`);
+
+          const cleanDir = nl2brClean(tr.depDirections);
+          if (cleanDir) fields.push(`<div class="kv-cell span-2"><span class="lbl">🚶 步行指引</span><div class="val memo-box">${cleanDir}</div></div>`);
+
+          return `
+            <div class="card avoid-break">
+              <div class="card-head-stack">
+                <div class="card-head-main">
+                  <span class="tag">🚗 租車</span>
+                  <strong>${esc(tr.name || '自駕租車明細')}</strong>
+                </div>
+                ${refs.length > 0 ? `<div class="chip-wrap">${refs.join('')}</div>` : ''}
+              </div>
+              ${fields.length > 0 ? `<div class="info-grid">${fields.join('')}</div>` : ''}
+              ${imgHtml}
+            </div>
+          `;
+        } else {
+          const refs = [];
+          if (tr.dateRange || tr.depDate) refs.push(`<span class="chip">📅 ${esc(tr.dateRange || tr.depDate)}</span>`);
+          if (tr.bookingRef) refs.push(`<span class="mono-pill">代號 ${esc(tr.bookingRef)}</span>`);
+          if (tr.orderNo) refs.push(`<span class="mono-pill">座位 ${esc(tr.orderNo)}</span>`);
+
+          const fields = [];
+          if (tr.depTime || tr.depLoc) {
+            fields.push(`<div class="kv-cell"><span class="lbl">出發</span><div class="val">${tr.depTime ? `<span class="nowrap">${esc(tr.depTime)}</span> ` : ''}${esc(tr.depLoc || '')}</div></div>`);
+          }
+          if (tr.arrTime || tr.arrLoc) {
+            fields.push(`<div class="kv-cell"><span class="lbl">抵達</span><div class="val">${tr.arrTime ? `<span class="nowrap">${esc(tr.arrTime)}</span> ` : ''}${esc(tr.arrLoc || '')}</div></div>`);
+          }
+          const cleanMemo = nl2brClean(tr.memo);
+          if (cleanMemo) fields.push(`<div class="kv-cell span-2"><span class="lbl">📝 備註與兌換說明</span><div class="val memo-box">${cleanMemo}</div></div>`);
+
+          return `
+            <div class="card avoid-break">
+              <div class="card-head-stack">
+                <div class="card-head-main">
+                  <span class="tag">${esc(tr.type || '🎫 交通票券')}</span>
+                  <strong>${esc(tr.name || '交通憑證')}</strong>
+                </div>
+                ${refs.length > 0 ? `<div class="chip-wrap">${refs.join('')}</div>` : ''}
+              </div>
+              ${fields.length > 0 ? `<div class="info-grid">${fields.join('')}</div>` : ''}
+              ${imgHtml}
+            </div>
+          `;
+        }
+      }).join('');
+      bodyHtml += `<section class="section"><h2 class="sec-title">🚅 交通票券與租車</h2>${transCards}</section>`;
+    }
+
+    // 6. 每日詳細行程（重點精修排版：清楚分行、逐條步驟、備案零網址）
+    if (sec.itinerary && Array.isArray(t.itinerary) && t.itinerary.length > 0) {
+      const daysHtml = t.itinerary.map((day, dIdx) => {
+        const dayColor = day.themeColor || themeColor;
+        const summaryItems = (day.items || []).filter(i => i.inSummary && i.activity);
+        const summaryHtml = summaryItems.length > 0
+          ? `<div class="summary-bar avoid-break">
+              <div class="summary-lbl">💡 本日重點動線</div>
+              <div class="summary-flow">
+                ${summaryItems.map((s, idx) => `
+                  <span class="summary-node">${esc(s.activity)}</span>${idx < summaryItems.length - 1 ? '<span class="summary-arrow">➔</span>' : ''}
+                `).join('')}
+              </div>
+             </div>`
+          : '';
+
+        const dayHotels = typeof vm.getHotelsForDay === 'function' ? vm.getHotelsForDay(dIdx + 1) : [];
+        const dayTrans = typeof vm.getTransportsForDay === 'function' ? vm.getTransportsForDay(dIdx + 1) : [];
+        const badgesHtml = (dayHotels.length > 0 || dayTrans.length > 0)
+          ? `<div class="chip-wrap" style="margin-bottom:10px;">
+              ${dayHotels.map(h => `<span class="chip chip-indigo">🏨 當晚住宿：${esc(h.name || '未填寫')}</span>`).join('')}
+              ${dayTrans.map(tr => `<span class="chip chip-teal">🎫 ${esc(tr.name || '交通票券')}</span>`).join('')}
+             </div>`
+          : '';
+
+        const itemsHtml = (day.items || []).length === 0
+          ? `<div class="empty-tip">當日尚未安排行程</div>`
+          : day.items.map((item, iIdx) => {
+              const timeStr = `${item.startTime || '--:--'}${item.endTime && item.endTime !== item.startTime ? ' ~ ' + item.endTime : ''}`;
+              const pills = [];
+              if (item.bookedInfo) pills.push(`<span class="pill pill-green">✅ 已預定：${esc(stripUrls(item.bookedInfo))}</span>`);
+              if (item.operatingHours) pills.push(`<span class="pill pill-orange">⏰ ${esc(stripUrls(item.operatingHours))}</span>`);
+              if (Array.isArray(item.tickets) && item.tickets.length > 0) {
+                item.tickets.forEach(tk => {
+                  if (tk.type || tk.price) {
+                    pills.push(`<span class="pill pill-pink">🎟️ ${esc(tk.type || '票價')} ${tk.price ? '$' + esc(tk.price) : ''}</span>`);
+                  }
+                });
+              }
+              const cleanMemo = nl2brClean(item.memo);
+              const photoHtml = includePhotos && Array.isArray(item.images) && item.images.length > 0
+                ? `<img src="${esc(item.images[0])}" class="spot-thumb" alt="" />`
+                : '';
+
+              let transitHtml = '';
+              if (iIdx < day.items.length - 1 && day.transit && day.transit[iIdx]) {
+                const tr = day.transit[iIdx];
+                const trTheme = getTransitTheme(tr.method, tr.customMethod);
+                const validSteps = Array.isArray(tr.steps)
+                  ? tr.steps.map(st => ({ icon: st.icon || '🚶', text: stripUrls(st.text) })).filter(st => st.text)
+                  : [];
+                const stepsHtml = validSteps.length > 0
+                  ? `<div class="transit-steps">
+                      ${validSteps.map(st => `<div class="transit-step-row"><span>${esc(st.icon)}</span><span>${esc(st.text)}</span></div>`).join('')}
+                     </div>`
+                  : '';
+                transitHtml = `
+                  <div class="transit-wrap avoid-break">
+                    <div class="transit-rail" style="background:${trTheme.accent};"></div>
+                    <div class="transit-content">
+                      <div class="transit-pill" style="background:${trTheme.soft};border-color:${trTheme.border};color:${trTheme.text};">
+                        <span>${trTheme.icon}</span>
+                        <span>${esc(trTheme.label)}</span>
+                        <span class="transit-dur">${esc(formatDurationCN(tr.duration))}</span>
+                      </div>
+                      ${stepsHtml}
+                    </div>
+                  </div>
+                `;
+              }
+
+              return `
+                <div class="spot-card avoid-break">
+                  <div class="spot-main">
+                    <div class="spot-top-row">
+                      <span class="spot-num" style="background:${esc(dayColor)};">${iIdx + 1}</span>
+                      <span class="spot-time" style="color:${esc(dayColor)};">${esc(item.category && item.category !== '🔵' ? item.category : '📍')} ${esc(timeStr)}</span>
+                    </div>
+                    <div class="spot-title ${item.isImportant ? 'important' : ''}">${esc(stripUrls(item.activity) || '未命名行程')}</div>
+                    ${pills.length > 0 ? `<div class="pills">${pills.join('')}</div>` : ''}
+                    ${cleanMemo ? `<div class="spot-memo">${cleanMemo}</div>` : ''}
+                  </div>
+                  ${photoHtml}
+                </div>
+                ${transitHtml}
+              `;
+            }).join('');
+
+        // 雨天備案：第一行標籤＋名稱，第二行縮排備註（徹底過濾所有網址！）
+        const backupsList = Array.isArray(day.backups) ? day.backups.filter(bk => bk && (bk.title || bk.memo)) : [];
+        const backupsHtml = backupsList.length > 0
+          ? `<div class="backup-box avoid-break">
+              <div class="backup-title">☔ 當日雨天備案 ＆ 候補名單</div>
+              <div class="backup-list">
+                ${backupsList.map(bk => {
+                  const cleanTitle = stripUrls(bk.title) || '未命名候補點';
+                  const cleanMemo = nl2brClean(bk.memo);
+                  return `
+                    <div class="backup-item">
+                      <div class="backup-head">
+                        <span class="backup-tag">${esc(bk.tag || '☔ 備案')}</span>
+                        <span class="backup-name">${esc(cleanTitle)}</span>
+                      </div>
+                      ${cleanMemo ? `<div class="backup-memo">${cleanMemo}</div>` : ''}
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+             </div>`
+          : '';
+
+        return `
+          <div class="day-block">
+            <div class="day-header avoid-break" style="border-left-color: ${esc(dayColor)};">
+              <span class="day-num" style="color: ${esc(dayColor)};">Day ${dIdx + 1}</span>
+              <span class="day-date">${esc(day.dateStr || '')}</span>
+            </div>
+            ${summaryHtml}
+            ${badgesHtml}
+            ${itemsHtml}
+            ${backupsHtml}
+          </div>
+        `;
+      }).join('');
+      bodyHtml += `<section class="section"><h2 class="sec-title">📅 每日詳細行程</h2>${daysHtml}</section>`;
+    }
+
+    // 7. 行李清單
+    if (sec.luggage && Array.isArray(t.luggage) && t.luggage.length > 0) {
+      const lugHtml = t.luggage.map(cat => {
+        const items = Array.isArray(cat.items) ? cat.items.filter(i => i && i.name) : [];
+        if (items.length === 0) return '';
+        return `
+          <div class="card avoid-break">
+            <div class="card-head-main" style="margin-bottom:8px;"><strong>🎒 ${esc(cat.name || '行李分類')}</strong></div>
+            <div class="check-grid">
+              ${items.map(i => `<div class="check-item">${i.isChecked ? '☑' : '☐'} ${esc(i.name)}</div>`).join('')}
+            </div>
+          </div>
+        `;
+      }).filter(Boolean).join('');
+      if (lugHtml) bodyHtml += `<section class="section"><h2 class="sec-title">🎒 行李打包清單</h2>${lugHtml}</section>`;
+    }
+
+    // 8. 購物清單（隱藏網址、清楚分行）
+    if (sec.shopping && Array.isArray(t.shoppingList) && t.shoppingList.length > 0) {
+      const shopRows = t.shoppingList.map(item => {
+        const twdVal = typeof vm.calculateShoppingItemTWD === 'function' ? vm.calculateShoppingItemTWD(item) : 0;
+        const cleanMemo = nl2brClean(item.memo);
+        const metaParts = [];
+        if (item.store) metaParts.push(`📍 ${esc(stripUrls(item.store))}`);
+        metaParts.push(`數量 × ${Number(item.qty) || 1}`);
+        if (twdVal > 0) {
+          const foreign = (item.currency !== 'TWD' && item.price)
+            ? `（${esc(fmtCurrency((Number(item.price) || 0) * (Number(item.qty) || 1), item.currency))}）`
+            : '';
+          metaParts.push(`預估 ${esc(fmtCurrency(twdVal, 'TWD'))}${foreign}`);
+        }
+        return `
+          <div class="card avoid-break shop-card">
+            ${includePhotos && Array.isArray(item.images) && item.images.length > 0 ? `<img src="${esc(item.images[0])}" class="spot-thumb" alt="" />` : ''}
+            <div class="shop-body">
+              <div class="shop-head">
+                <span class="shop-name">${item.isChecked ? '☑' : '☐'} ${esc(stripUrls(item.name) || '未命名商品')}</span>
+                ${item.forWho ? `<span class="mono-pill">${esc(item.forWho)}</span>` : ''}
+              </div>
+              <div class="shop-meta">${metaParts.map(m => `<span class="shop-meta-item">${m}</span>`).join('')}</div>
+              ${cleanMemo ? `<div class="spot-memo">${cleanMemo}</div>` : ''}
+            </div>
+          </div>
+        `;
+      }).join('');
+      bodyHtml += `<section class="section"><h2 class="sec-title">🛍️ 必買伴手禮 ＆ 代購清單</h2>${shopRows}</section>`;
+    }
+
+    // 9. 花費預算明細（卡片＋列表自適應，手機絕不擠成直排字）
+    if (sec.expenses && Array.isArray(t.expenses) && t.expenses.length > 0) {
+      const expCards = t.expenses.map(exp => {
+        const twdVal = typeof vm.calculateExpenseItemTotalTWD === 'function' ? vm.calculateExpenseItemTotalTWD(exp) : 0;
+        const foreignVal = typeof vm.calculateExpenseItemTotalForeign === 'function' ? vm.calculateExpenseItemTotalForeign(exp) : 0;
+        const details = (exp.details || []).map(d => {
+          const lbl = typeof vm.getTypeLabel === 'function' ? vm.getTypeLabel(d.type) : d.type;
+          const mult = typeof vm.getMultiplier === 'function' ? vm.getMultiplier(d.type) : 1;
+          return `${lbl} ${fmtCurrency(d.price || 0, exp.currency)} × ${mult}`;
+        });
+        const cleanMemo = nl2brClean(exp.memo);
+
+        return `
+          <div class="exp-row avoid-break">
+            <div class="exp-left">
+              <div class="exp-head">
+                <span class="chip chip-soft">${esc(exp.category || '其他')}</span>
+                <strong class="exp-name">${esc(exp.name || '未命名花費')}</strong>
+                ${exp.isIncluded === false ? `<span class="mono-pill">不計入總計</span>` : ''}
+              </div>
+              ${details.length > 0 ? `<div class="exp-details">${details.map(d => `<span>${esc(d)}</span>`).join('')}</div>` : ''}
+              ${cleanMemo ? `<div class="spot-memo">${cleanMemo}</div>` : ''}
+            </div>
+            <div class="exp-right">
+              <div class="exp-twd">${esc(fmtCurrency(twdVal, 'TWD'))}</div>
+              ${exp.currency !== 'TWD' ? `<div class="exp-foreign">${esc(fmtCurrency(foreignVal, exp.currency))}</div>` : ''}
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      bodyHtml += `
+        <section class="section">
+          <h2 class="sec-title">💸 花費預算明細</h2>
+          <div class="exp-total-bar avoid-break">
+            <span>計入總計預估開銷</span>
+            <strong>${esc(fmtCurrency(vm.totalExpense || 0, 'TWD'))}</strong>
+          </div>
+          <div class="exp-list">${expCards}</div>
+        </section>
+      `;
+    }
+
+    // 10. 常用會話小抄（雙語卡片化，手機與列印都清晰）
+    if (sec.phrases) {
+      const langCode = vm.phraseLang || 'ja-JP';
+      const langObj = vm.currentLangObj || { flag: '🇯🇵', name: '日語' };
+      const cats = Array.isArray(vm.phraseCategories) ? vm.phraseCategories : [
+        { key: 'dining', icon: '🍽️', label: '餐廳點餐' },
+        { key: 'shopping', icon: '🛍️', label: '購物退稅' },
+        { key: 'transport', icon: '🚇', label: '交通問路' },
+        { key: 'hotel', icon: '🏨', label: '飯店住宿' },
+        { key: 'emergency', icon: '🆘', label: '緊急與萬用' },
+        { key: 'custom', icon: '⭐', label: '自訂收藏' }
+      ];
+      const langPack = PDF_PHRASES[langCode] || PDF_PHRASES['en-US'];
+      let phraseBlocks = '';
+      cats.forEach(cat => {
+        const list = cat.key === 'custom'
+          ? (Array.isArray(t.customPhrases) ? t.customPhrases : [])
+          : (langPack[cat.key] || PDF_PHRASES['en-US'][cat.key] || []);
+        if (list.length > 0) {
+          phraseBlocks += `
+            <div class="card avoid-break">
+              <div class="card-head-main" style="margin-bottom:8px;"><strong>${esc(cat.icon)} ${esc(cat.label)}</strong></div>
+              <div class="phrase-list">
+                ${list.map(p => `
+                  <div class="phrase-item">
+                    <div class="phrase-zh">${esc(p.zh)}</div>
+                    <div class="phrase-target">${esc(p.target)}</div>
+                    ${p.romaji ? `<div class="phrase-romaji">${esc(p.romaji)}</div>` : ''}
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          `;
+        }
+      });
+      if (phraseBlocks) {
+        bodyHtml += `<section class="section"><h2 class="sec-title">🗣️ 常用旅遊會話（${esc(langObj.flag)} ${esc(langObj.name)}）</h2>${phraseBlocks}</section>`;
+      }
+    }
+
+    const docHtml = `<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>${esc(t.tripName || '旅遊離線手冊')} - 離線手冊</title>
+  <style>
+    @page { size: A4; margin: 11mm 12mm; }
+    * { box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang TC", "Microsoft JhengHei", sans-serif;
+      color: #1f2937;
+      background: #f1f5f9;
+      margin: 0;
+      padding: 0;
+      line-height: 1.55;
+      -webkit-text-size-adjust: 100%;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+    .nowrap { white-space: nowrap; }
+
+    /* 頂部操作列（手機自適應不擠壓） */
+    .toolbar {
+      position: sticky;
+      top: 0;
+      z-index: 99;
+      background: #0f172a;
+      color: #fff;
+      padding: 10px 14px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      box-shadow: 0 2px 10px rgba(15, 23, 42, 0.25);
+    }
+    .toolbar-title { font-size: 13px; font-weight: 800; }
+    .toolbar-btns { display: flex; gap: 8px; }
+    .btn-print { background: #0284c7; color: #fff; border: 0; padding: 8px 14px; border-radius: 10px; font-weight: 800; font-size: 13px; cursor: pointer; white-space: nowrap; }
+    .btn-close { background: #334155; color: #fff; border: 0; padding: 8px 12px; border-radius: 10px; font-weight: 700; font-size: 13px; cursor: pointer; white-space: nowrap; }
+
+    .page-wrap { max-width: 820px; margin: 14px auto 40px; padding: 0 12px; }
+
+    /* 封面卡 */
+    .cover-card {
+      background: linear-gradient(135deg, ${esc(themeColor)}, #1e293b);
+      color: #fff;
+      border-radius: 18px;
+      padding: 20px 22px;
+      margin-bottom: 20px;
+    }
+    .cover-badge { display: inline-block; background: rgba(255,255,255,0.2); padding: 3px 10px; border-radius: 999px; font-size: 11px; font-weight: 800; margin-bottom: 8px; }
+    .cover-title { margin: 0 0 10px; font-size: 24px; font-weight: 900; line-height: 1.25; word-break: break-word; }
+    .cover-meta { display: flex; flex-direction: column; gap: 4px; font-size: 13px; font-weight: 700; opacity: 0.96; }
+    .cover-meta-line { display: flex; align-items: baseline; gap: 6px; }
+    .cover-members { margin-top: 12px; padding-top: 10px; border-top: 1px solid rgba(255,255,255,0.2); }
+    .cover-sub-lbl { font-size: 10.5px; font-weight: 800; opacity: 0.85; margin-bottom: 6px; }
+    .cover-chip { background: rgba(255,255,255,0.18); color: #fff; border: 1px solid rgba(255,255,255,0.26); border-radius: 999px; padding: 2px 9px; font-size: 11.5px; font-weight: 700; white-space: nowrap; }
+    .cover-foot { margin-top: 12px; font-size: 10.5px; opacity: 0.78; }
+
+    /* 區塊與卡片 */
+    .section { margin-bottom: 24px; }
+    .sec-title {
+      font-size: 17px;
+      font-weight: 900;
+      color: #0f172a;
+      border-bottom: 2.5px solid ${esc(themeColor)};
+      padding-bottom: 6px;
+      margin: 0 0 12px;
+      break-after: avoid;
+      page-break-after: avoid;
+    }
+    .card {
+      background: #fff;
+      border: 1px solid #e2e8f0;
+      border-radius: 14px;
+      padding: 13px 15px;
+      margin-bottom: 10px;
+    }
+    .avoid-break { break-inside: avoid; page-break-inside: avoid; }
+    .card-head-stack { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+    .card-head-main { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; font-size: 14px; }
+    .head-sub { font-size: 12.5px; font-weight: 700; color: #475569; }
+    .tag { background: ${esc(themeColor)}; color: #fff; padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 800; white-space: nowrap; }
+    .mono-pill { background: #f1f5f9; border: 1px solid #cbd5e1; color: #334155; padding: 2px 8px; border-radius: 7px; font-size: 11px; font-weight: 800; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; }
+    .chip-wrap { display: flex; flex-wrap: wrap; gap: 6px; }
+    .chip { background: #ffffff; color: #1e293b; border: 1px solid #cbd5e1; border-radius: 999px; padding: 2px 9px; font-size: 11.5px; font-weight: 700; white-space: nowrap; }
+    .chip-soft { background: #f8fafc; border-color: #e2e8f0; color: #334155; }
+    .chip-indigo { background: #eef2ff; color: #3730a3; border-color: #c7d2fe; }
+    .chip-teal { background: #f0fdfa; color: #115e59; border-color: #99f6e4; }
+
+    /* 航班卡 */
+    .flight-route { display: flex; align-items: center; justify-content: space-between; gap: 8px; text-align: center; padding: 12px 10px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; }
+    .flight-end { flex: 1; min-width: 0; }
+    .flight-mid { flex: 0.9; min-width: 72px; display: flex; flex-direction: column; align-items: center; gap: 3px; }
+    .airport-code { font-size: 24px; font-weight: 900; color: #2563eb; letter-spacing: 0.5px; line-height: 1.1; }
+    .airport-name { font-size: 11px; color: #64748b; font-weight: 700; margin-top: 2px; word-break: break-word; }
+    .big-time { font-size: 18px; font-weight: 900; color: #0f172a; margin-top: 4px; font-variant-numeric: tabular-nums; }
+    .flight-dur, .flight-craft { font-size: 10.5px; font-weight: 700; color: #64748b; white-space: nowrap; }
+    .flight-line { display: flex; align-items: center; width: 100%; gap: 4px; }
+    .flight-dash { flex: 1; border-top: 1.5px dashed #94a3b8; }
+    .flight-plane { font-size: 14px; }
+
+    .pax-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+    .pax-item { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 7px 10px; display: flex; flex-direction: column; gap: 4px; }
+    .pax-name { font-size: 12.5px; font-weight: 800; color: #0f172a; }
+    .pax-detail { display: flex; flex-wrap: wrap; gap: 5px; }
+
+    /* 通用資訊格與備註 */
+    .info-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px 14px; }
+    .kv-cell { min-width: 0; }
+    .span-2 { grid-column: span 2; }
+    .lbl { display: block; font-size: 10.5px; font-weight: 800; color: #64748b; margin-bottom: 2px; }
+    .val { font-size: 13px; font-weight: 700; color: #111827; word-break: break-word; }
+    .sub-val { font-size: 12px; font-weight: 600; color: #475569; margin-top: 2px; }
+    .val.danger { color: #dc2626; font-size: 16px; font-weight: 900; }
+    .memo-box { background: #f8fafc; border-left: 3px solid #94a3b8; padding: 6px 9px; border-radius: 0 8px 8px 0; font-size: 12px; color: #334155; font-weight: 600; margin-top: 3px; }
+    .sub-block { margin-top: 11px; padding-top: 9px; border-top: 1px dashed #e2e8f0; }
+    .sub-label { font-size: 11.5px; font-weight: 800; color: #334155; margin-bottom: 7px; }
+
+    /* 圖片與憑證 */
+    .qr-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .qr-img { width: 100%; max-height: 250px; object-fit: contain; border: 1px solid #e2e8f0; border-radius: 10px; background: #fff; padding: 4px; }
+    .img-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .voucher-img { width: 100%; max-height: 220px; object-fit: contain; border: 1px solid #e2e8f0; border-radius: 8px; background: #f8fafc; }
+
+    /* 飯店卡 */
+    .hotel-top { display: flex; gap: 12px; align-items: flex-start; }
+    .hotel-head-info { flex: 1; min-width: 0; }
+    .hotel-name { font-size: 16px; font-weight: 900; color: #0f172a; line-height: 1.3; }
+    .hotel-en { font-size: 12px; font-weight: 700; color: #475569; margin-top: 2px; word-break: break-word; }
+    .hotel-thumb { width: 88px; height: 68px; object-fit: cover; border-radius: 10px; border: 1px solid #e2e8f0; flex-shrink: 0; }
+
+    /* 本日行程（核心精緻排版） */
+    .day-block { margin-bottom: 22px; }
+    .day-header {
+      background: #fff;
+      border: 1px solid #e2e8f0;
+      border-left: 5px solid ${esc(themeColor)};
+      border-radius: 12px;
+      padding: 9px 13px;
+      margin-bottom: 9px;
+      display: flex;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 8px;
+      break-after: avoid;
+      page-break-after: avoid;
+    }
+    .day-num { font-size: 16px; font-weight: 900; white-space: nowrap; }
+    .day-date { font-size: 13px; font-weight: 700; color: #475569; white-space: nowrap; }
+
+    .summary-bar { background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 11px; padding: 8px 11px; margin-bottom: 10px; }
+    .summary-lbl { font-size: 11px; font-weight: 900; color: #1d4ed8; margin-bottom: 5px; }
+    .summary-flow { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+    .summary-node { background: #ffffff; border: 1px solid #bfdbfe; color: #1e3a8a; border-radius: 999px; padding: 2px 9px; font-size: 11.5px; font-weight: 800; }
+    .summary-arrow { color: #60a5fa; font-size: 11px; font-weight: 900; }
+
+    .spot-card {
+      background: #fff;
+      border: 1px solid #e2e8f0;
+      border-radius: 13px;
+      padding: 11px 13px;
+      display: flex;
+      gap: 11px;
+      align-items: flex-start;
+    }
+    .spot-main { flex: 1; min-width: 0; }
+    .spot-top-row { display: flex; align-items: center; gap: 7px; margin-bottom: 4px; }
+    .spot-num {
+      width: 22px;
+      height: 22px;
+      border-radius: 999px;
+      color: #fff;
+      font-size: 11.5px;
+      font-weight: 900;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .spot-time { font-size: 12.5px; font-weight: 900; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .spot-title { font-size: 15px; font-weight: 900; color: #0f172a; line-height: 1.35; word-break: break-word; }
+    .spot-title.important { color: #dc2626; }
+    .pills { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+    .pill { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 7px; border: 1px solid; }
+    .pill-green { background: #ecfdf5; color: #047857; border-color: #a7f3d0; }
+    .pill-orange { background: #fff7ed; color: #c2410c; border-color: #fed7aa; }
+    .pill-pink { background: #fdf2f8; color: #be185d; border-color: #fbcfe8; }
+    .spot-memo { margin-top: 7px; background: #f8fafc; border-left: 3px solid #cbd5e1; padding: 6px 9px; font-size: 12px; color: #334155; font-weight: 600; border-radius: 0 8px 8px 0; line-height: 1.5; word-break: break-word; }
+    .spot-thumb { width: 72px; height: 72px; object-fit: cover; border-radius: 10px; border: 1px solid #e2e8f0; flex-shrink: 0; }
+
+    /* 點對點交通與逐行步驟 */
+    .transit-wrap { display: flex; align-items: stretch; gap: 10px; padding: 6px 0 6px 10px; }
+    .transit-rail { width: 3px; border-radius: 999px; flex-shrink: 0; opacity: 0.7; }
+    .transit-content { flex: 1; min-width: 0; }
+    .transit-pill { display: inline-flex; align-items: center; gap: 5px; border: 1px solid; border-radius: 999px; padding: 2px 10px; font-size: 11.5px; font-weight: 800; white-space: nowrap; }
+    .transit-dur { background: rgba(255,255,255,0.85); padding: 0 6px; border-radius: 999px; font-size: 11px; }
+    .transit-steps { margin-top: 5px; display: flex; flex-direction: column; gap: 3px; padding-left: 4px; }
+    .transit-step-row { display: flex; align-items: flex-start; gap: 5px; font-size: 11.5px; font-weight: 600; color: #334155; line-height: 1.45; }
+
+    /* 雨天備案（零網址、明確分行） */
+    .backup-box { margin-top: 10px; background: #fffbeb; border: 1px dashed #f59e0b; border-radius: 12px; padding: 10px 12px; }
+    .backup-title { font-size: 12px; font-weight: 900; color: #92400e; margin-bottom: 7px; }
+    .backup-list { display: flex; flex-direction: column; gap: 7px; }
+    .backup-item { background: rgba(255,255,255,0.75); border: 1px solid #fde68a; border-radius: 9px; padding: 7px 9px; }
+    .backup-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+    .backup-tag { background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; border-radius: 999px; padding: 1px 7px; font-size: 10.5px; font-weight: 800; white-space: nowrap; }
+    .backup-name { font-size: 13px; font-weight: 900; color: #78350f; }
+    .backup-memo { margin-top: 4px; padding-left: 4px; font-size: 12px; font-weight: 600; color: #78350f; line-height: 1.45; word-break: break-word; }
+
+    /* 行李 / 購物 / 花費 / 會話 */
+    .check-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 10px; font-size: 12.5px; font-weight: 700; }
+    .check-item { word-break: break-word; }
+    .shop-card { display: flex; gap: 11px; align-items: flex-start; }
+    .shop-body { flex: 1; min-width: 0; }
+    .shop-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+    .shop-name { font-size: 14px; font-weight: 900; color: #0f172a; }
+    .shop-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 5px; font-size: 12px; font-weight: 700; color: #475569; }
+    .shop-meta-item { white-space: nowrap; }
+
+    .exp-total-bar { background: #0f172a; color: #fff; border-radius: 12px; padding: 11px 15px; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; font-size: 13px; font-weight: 800; }
+    .exp-total-bar strong { font-size: 18px; color: #fde047; white-space: nowrap; }
+    .exp-list { display: flex; flex-direction: column; gap: 8px; }
+    .exp-row { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 11px 13px; display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+    .exp-left { flex: 1; min-width: 0; }
+    .exp-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+    .exp-name { font-size: 13.5px; font-weight: 900; color: #0f172a; }
+    .exp-details { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 5px; font-size: 11.5px; font-weight: 700; color: #475569; }
+    .exp-right { text-align: right; flex-shrink: 0; }
+    .exp-twd { font-size: 14.5px; font-weight: 900; color: #0f172a; white-space: nowrap; }
+    .exp-foreign { font-size: 11px; font-weight: 700; color: #64748b; white-space: nowrap; margin-top: 2px; }
+
+    .phrase-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .phrase-item { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 8px 10px; }
+    .phrase-zh { font-size: 11.5px; font-weight: 700; color: #64748b; }
+    .phrase-target { font-size: 13.5px; font-weight: 900; color: #0f172a; margin-top: 2px; line-height: 1.35; }
+    .phrase-romaji { font-size: 10.5px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #4f46e5; margin-top: 3px; }
+    .empty-tip { font-size: 12.5px; color: #94a3b8; font-weight: 700; padding: 8px 4px; }
+
+    /* 📱 手機螢幕寬度專屬最佳化（舒適單欄、絕不擠壓） */
+    @media screen and (max-width: 600px) {
+      .page-wrap { margin: 10px auto 32px; padding: 0 10px; }
+      .cover-card { padding: 16px 16px; border-radius: 16px; }
+      .cover-title { font-size: 20px; }
+      .card { padding: 12px 13px; }
+      .info-grid { grid-template-columns: 1fr; gap: 9px; }
+      .span-2 { grid-column: auto; }
+      .pax-grid { grid-template-columns: 1fr; }
+      .qr-grid, .img-grid { grid-template-columns: 1fr; }
+      .check-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .phrase-list { grid-template-columns: 1fr; }
+      .airport-code { font-size: 21px; }
+      .big-time { font-size: 16px; }
+      .spot-thumb { width: 62px; height: 62px; }
+      .hotel-thumb { width: 72px; height: 58px; }
+      .exp-row { flex-direction: column; gap: 8px; }
+      .exp-right { width: 100%; text-align: right; padding-top: 6px; border-top: 1px dashed #e2e8f0; }
+    }
+    @media screen and (max-width: 390px) {
+      .check-grid { grid-template-columns: 1fr; }
+    }
+
+    /* 🖨️ A4 列印模式（鎖定高質感乾淨版面） */
+    @media print {
+      body { background: #fff; font-size: 12px; }
+      .toolbar { display: none !important; }
+      .page-wrap { max-width: 100%; margin: 0; padding: 0; }
+      .info-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
+      .span-2 { grid-column: span 2 !important; }
+      .pax-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
+      .qr-grid, .img-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
+      .check-grid { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; }
+      .phrase-list { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <div class="toolbar-title">📄 飛航離線手冊（已隱藏網址並最佳化排版）</div>
+    <div class="toolbar-btns">
+      <button id="pdf-print-btn" class="btn-print">🖨️ 另存為 PDF</button>
+      <button id="pdf-close-btn" class="btn-close">✕ 關閉</button>
+    </div>
+  </div>
+  <div class="page-wrap">
+    ${bodyHtml}
+  </div>
+</body>
+</html>`;
+
+    const printWin = window.open('', '_blank');
+    if (printWin) {
+      printWin.document.open();
+      printWin.document.write(docHtml);
+      printWin.document.close();
+      vm.showPdfExportModal = false;
+
+      const bindControls = () => {
+        try {
+          const pBtn = printWin.document.getElementById('pdf-print-btn');
+          const cBtn = printWin.document.getElementById('pdf-close-btn');
+          if (pBtn) pBtn.onclick = () => printWin.print();
+          if (cBtn) cBtn.onclick = () => printWin.close();
+        } catch (e) {}
+      };
+      bindControls();
+      setTimeout(() => {
+        bindControls();
+        try { printWin.focus(); printWin.print(); } catch (e) {}
+      }, 600);
+    } else {
+      const oldFrame = document.getElementById('offline-pdf-iframe');
+      if (oldFrame) oldFrame.remove();
+      const iframe = document.createElement('iframe');
+      iframe.id = 'offline-pdf-iframe';
+      iframe.style.position = 'fixed';
+      iframe.style.right = '0';
+      iframe.style.bottom = '0';
+      iframe.style.width = '0';
+      iframe.style.height = '0';
+      iframe.style.border = '0';
+      document.body.appendChild(iframe);
+      const iDoc = iframe.contentWindow.document;
+      iDoc.open();
+      iDoc.write(docHtml);
+      iDoc.close();
+      vm.showPdfExportModal = false;
+      setTimeout(() => {
+        try {
+          iframe.contentWindow.focus();
+          iframe.contentWindow.print();
+        } catch (e) {
+          showToast('⚠️ 無法自動開啟列印視窗，請允許彈出視窗後再試', { duration: 3000 });
+        }
+      }, 600);
+    }
+  }
+
   // ==========================================================================
   // 9. 全域快捷鍵與預覽文字被動複製掛鉤 (零 DOM 侵入)
-  // ==========================================================================
-  function bindGlobalListeners() {
-    // 滾動監聽 -> 回頂部按鈕
-    window.addEventListener('scroll', refreshScrollTopButton, { passive: true });
-
-    // 鍵盤快捷鍵：Ctrl+Z (上一步)、Ctrl+Y / Ctrl+Shift+Z (下一步)、Ctrl+K (搜尋)、Esc (關視窗)
-    window.addEventListener('keydown', (e) => {
-      const vm = state.vm;
-      if (!vm || vm.appState !== 'TRIP') return;
-
-      if (e.key === 'Escape' && state.activeModal) {
-        closeModal();
-        return;
-      }
-
-      const isMod = e.ctrlKey || e.metaKey;
-      if (!isMod) return;
-
-      const key = e.key.toLowerCase();
-
-      // Ctrl+K 開啟全行程搜尋
-      if (key === 'k') {
-        e.preventDefault();
-        openModal('search');
-        return;
-      }
-
-      // 若游標正在輸入框內，保留瀏覽器原生文字復原，不攔截 Ctrl+Z
-      const tag = (document.activeElement && document.activeElement.tagName || '').toUpperCase();
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-
-      if (key === 'z' && !e.shiftKey && vm.isEditor) {
-        if (state.undoStack.length > 0) {
-          e.preventDefault();
-          performUndo();
-        }
-      } else if ((key === 'y' || (key === 'z' && e.shiftKey)) && vm.isEditor) {
-        if (state.redoStack.length > 0) {
-          e.preventDefault();
-          performRedo();
-        }
-      }
-    });
-
-    // 非侵入式被動掛鉤：在預覽/鎖定畫面中，點擊「代號: XXX」膠囊直接複製代號
-    document.addEventListener('click', (e) => {
-      const vm = state.vm;
-      if (!vm || vm.appState !== 'TRIP') return;
-      const target = e.target;
-      if (!target || !target.closest || !target.closest('#app')) return;
-      if (target.closest('button, a, input, textarea, select, label')) return;
-
-      const text = (target.textContent || '').trim();
-      if (text.startsWith('代號:') && text.length < 40) {
-        const code = text.replace(/^代號:\s*/, '').trim();
-        if (code && code !== '---') copyTextSafe(code, '訂位代號');
-      }
-    });
-
-    // 方案 C 核心掛鉤 (捕獲階段)：接管時間軸上所有交通膠囊點擊，開啟日系轉乘票卡
-    document.addEventListener('click', (e) => {
-      const vm = state.vm;
-      if (!vm || vm.appState !== 'TRIP' || vm.currentView !== '行程') return;
-      const target = e.target;
-      if (!target || !target.closest) return;
-
-      const pill = target.closest('#app .group > div[class*="h-[30px]"] > div[class*="rounded-full"]');
-      if (!pill) return;
-
-      const itemGroup = pill.closest('.group');
-      const ribbon = itemGroup && itemGroup.querySelector('.item-ribbon');
-      const segIdx = ribbon ? parseInt(ribbon.textContent.trim(), 10) - 1 : -1;
-      if (isNaN(segIdx) || segIdx < 0) return;
-
-      let dayIdx = -1;
-      let node = itemGroup ? itemGroup.parentElement : null;
-      while (node && node.id !== 'app') {
-        const h3 = node.querySelector(':scope > div > h3, :scope > h3');
-        if (h3) {
-          const m = (h3.textContent || '').match(/Day\s*(\d+)/i);
-          if (m) {
-            dayIdx = parseInt(m[1], 10) - 1;
-            break;
-          }
-        }
-        node = node.parentElement;
-      }
-
+// ... existing code ...
       if (dayIdx >= 0 && vm.tripData?.itinerary?.[dayIdx]) {
         e.preventDefault();
         e.stopPropagation();
         openTransitTicket(dayIdx, segIdx);
       }
     }, true);
+
+    // 模組七掛鉤 (捕獲階段)：無侵入接管「產生手冊並匯出 PDF」按鈕，改由新版美學排版引擎輸出
+    document.addEventListener('click', (e) => {
+      const vm = state.vm;
+      if (!vm || !vm.showPdfExportModal) return;
+      const target = e.target;
+      if (!target || !target.closest) return;
+      const btn = target.closest('#app button');
+      if (!btn) return;
+      if ((btn.textContent || '').includes('產生手冊並匯出 PDF')) {
+        e.preventDefault();
+        e.stopPropagation();
+        generateEnhancedOfflinePdf();
+      }
+    }, true);
   }
 
   // ==========================================================================
   // 10. 安全啟動器：等待主程式 Vue 3 實例掛載後自動接上監聽
-  // ==========================================================================
-  function attachToVue(vm) {
-    state.vm = vm;
-    injectStyles();
-    buildPluginDOM();
-    bindGlobalListeners();
-
-    // 使用 Vue 3 原生 $watch 安全監聽狀態（絕不改寫主程式任何方法）
-    try {
-      // 監聽頁面與彈窗狀態切換，即時更新外掛顯示與重設歷史堆疊
-      state.unwatchApp = vm.$watch(
-        () => [
-          vm.appState,
-          vm.isEditor,
-          vm.isSetup,
-          vm.currentView,
-          Boolean(vm.activeImage),
-          Boolean(vm.showConversationModal),
-          Boolean(vm.activePhraseCard),
-          vm.tripData?.themeColor
-        ],
-        (newVals, oldVals) => {
-          const prevAppState = oldVals ? oldVals[0] : null;
-          const curAppState = newVals[0];
-          const prevSetup = oldVals ? oldVals[2] : null;
-          const curSetup = newVals[2];
-
-          // 切換進入新行程或完成設定時，建立新的歷史基準點
-          if (curAppState !== 'TRIP') {
-            resetHistory(null);
-            closeModal();
-          } else if (prevAppState !== 'TRIP' || (prevSetup === true && curSetup === false)) {
-            state.calcCurrencyInitialized = false;
-            setTimeout(() => resetHistory(vm), 250);
-          }
-
-          refreshDockUI();
-        },
-        { immediate: true }
-      );
-
-      // 深度監聽 tripData 變化以驅動 Undo / Redo 與防誤刪保護
-      state.unwatchTrip = vm.$watch(
-        () => vm.tripData,
-        () => {
-          handleTripMutation(vm);
-        },
-        { deep: true }
-      );
-    } catch (e) {
-      console.warn('[travel-plugin] $watch fallback enabled:', e);
-      // 極端情況備援：低頻輪詢同步
-      setInterval(() => {
-        refreshDockUI();
-        handleTripMutation(vm);
-      }, 1000);
-    }
-
-    // 掛鉤 history.pushState / popstate 以確保跨行程切換時重置歷史
-    try {
-      const origPush = window.history.pushState;
-      window.history.pushState = function () {
-        const res = origPush.apply(this, arguments);
-        setTimeout(() => {
-          if (state.vm && state.vm.appState === 'TRIP') {
-            const newKey = getCurrentTripKey(state.vm);
-            if (newKey !== state.activeTripKey) resetHistory(state.vm);
-          }
-        }, 300);
-        return res;
-      };
-    } catch (e) {}
-
-    console.log('✅ 智慧旅遊全能外掛 (travel-plugin.js) 已安全掛載完成！');
-  }
-
-  // 等待 ES Module 載入完 Vue 3 並掛載到 #app
-  let bootAttempts = 0;
-  const bootInterval = setInterval(() => {
-    bootAttempts++;
-    const vm = getVueVM();
-    if (vm && vm.tripData !== undefined && vm.appState !== undefined) {
-      clearInterval(bootInterval);
-      attachToVue(vm);
-    } else if (bootAttempts > 160) {
-      // 超過 40 秒仍未偵測到主程式則自動停止輪詢
-      clearInterval(bootInterval);
-    }
-  }, 250);
-})();
+// ... existing code ...
