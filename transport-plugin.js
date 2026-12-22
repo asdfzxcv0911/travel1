@@ -2,13 +2,13 @@
  * ============================================================================
  * 智慧旅遊計畫 - 交通票券與租車專業美化獨立外掛 (transport-plugin.js)
  * 架構：IIFE + Vue 3 Instance Safe Hooking + Non-Invasive Isolated DOM
- * 特點：完全不修改 index.html / travel-plugin.js / flight-plugin.js，隨時可獨立插拔
- * 內含 5 大專業旅遊 App 級功能：
+ * 特點：完全不修改 index.html / travel-plugin.js / flight-plugin.js / hotel-plugin.js
+ * 內含 5 大專業旅遊 App 級功能與零閃爍體驗：
  *   1. 🎨 5 大交通類別專屬票券換膚（租車品牌自動配色 / 日系指定席車票 / 通票 / 渡輪 / 客運）
  *   2. 📱 手機寬度零亂跨行 ＋ 確認碼 / 訂單編號 / 座位 / 地址一鍵複製 ＋ 快捷 Google Maps 導航
  *   3. 🎫 全螢幕「櫃檯亮票模式」（大字體直式票卡、支援前後切換、點憑證圖呼叫原版雙指放大鏡）
  *   4. 🏷️ 多張票券自動顯示分類快篩膠囊（全部 / 租車 / 鐵道 / 票券 / 客運 / 渡輪）
- *   5. 🛡️ 預覽與分享連結徹底隱藏原始卡片，編輯模式與原版 Vue 表單 100% 無縫銜接
+ *   5. ⚡ Vue post-flush 零閃爍同步渲染 ＋ 預覽與分享連結徹底隱藏原始卡片
  * ============================================================================
  */
 (() => {
@@ -1273,20 +1273,6 @@
     if (stage) stage.remove();
     state.lastStageHtml = '';
   }
-    if (nativeViewEl && nativeViewEl.parentElement && stage.nextSibling !== nativeViewEl) {
-      nativeViewEl.parentElement.insertBefore(stage, nativeViewEl);
-    }
-    return stage;
-  }
-
-  function cleanupInlineStage() {
-    if (state.nativeViewEl) {
-      try { state.nativeViewEl.removeAttribute('data-strp-hidden'); } catch (e) {}
-      state.nativeViewEl = null;
-    }
-    const stage = document.getElementById('strp-inline-stage');
-    if (stage) stage.remove();
-  }
 
   // ==========================================================================
   // 7. 渲染單張「🚗 自駕租車」頂級電子憑證卡
@@ -1625,7 +1611,7 @@
   }
 
   // ==========================================================================
-  // 9. 渲染交通主舞台（乾淨預覽 ＋ 類別快篩 ＋ 編輯零衝突）
+  // 9. 渲染交通主舞台（零閃爍同步替換 ＋ 類別快篩 ＋ 編輯零衝突）
   // ==========================================================================
   function renderTransportStageNow(retryCount = 0) {
     const vm = state.vm;
@@ -1677,47 +1663,6 @@
       `);
       return;
     }
-    stage.dataset.ready = '1';
-    setStageHtml(stage, `
-      <div class="strp-topbar">
-        <h2 class="strp-title">🚅 交通票券與租車</h2>
-        ${topActionsHtml}
-      </div>
-      ${settingsPanelHtml}
-      ${filterBarHtml}
-      ${cardsHtml}
-    `);
-  }
-
-  function scheduleRender(immediate = false) {
-    if (immediate) {
-      state.microQueued = false;
-      renderTransportStageNow(0);
-      if (state.modalTransIdx !== null) renderFullscreenModal();
-      return;
-    }
-    if (state.microQueued) return;
-    state.microQueued = true;
-    Promise.resolve().then(() => {
-      state.microQueued = false;
-      renderTransportStageNow(0);
-      if (state.modalTransIdx !== null) renderFullscreenModal();
-    });
-  }
-
-    // 狀態 B：有交通卡片處於解鎖編輯中 -> 保留原生 Vue 表單 100% 正常運作
-    if (hasUnlocked) {
-      nativeViewEl.removeAttribute('data-strp-hidden');
-      stage.innerHTML = `
-        <div class="strp-mode-banner">
-          <div class="strp-mode-banner-text">
-            ✏️ 目前有交通憑證正在編輯中，完成後點擊卡片右上角 💾 即可回到精美電子票卡
-          </div>
-          <button type="button" class="strp-mode-banner-btn" data-act="lock-all">💾 全部完成並看票卡</button>
-        </div>
-      `;
-      return;
-    }
 
     // 狀態 C：專業電子票卡視圖（隱藏原生重複列表）
     nativeViewEl.setAttribute('data-strp-hidden', '1');
@@ -1759,7 +1704,7 @@
         <div class="strp-empty">
           <div style="font-size:38px;margin-bottom:8px;">🚅</div>
           <div style="font-size:14px;font-weight:800;color:#64748b;margin-bottom:14px;">尚未新增任何交通票券或租車資訊</div>
-          ${vm.isEditor ? `<button type="button" class="strp-add-btn" data-act="add-trans">＋ 新增第一筆交通憑證</button>` : ''}
+          ${vm.isEditor ? '<button type="button" class="strp-add-btn" data-act="add-trans">＋ 新增第一筆交通憑證</button>' : ''}
         </div>
       `
       : `<div class="strp-card-list">${visibleItems.map(({ item, origIdx }) => renderTransportCard(item, origIdx, transports.length, false)).join('')}</div>`;
@@ -1787,7 +1732,7 @@
       `
       : '';
 
-    stage.innerHTML = `
+    setStageHtml(stage, `
       <div class="strp-topbar">
         <h2 class="strp-title">🚅 交通票券與租車</h2>
         ${topActionsHtml}
@@ -1795,15 +1740,23 @@
       ${settingsPanelHtml}
       ${filterBarHtml}
       ${cardsHtml}
-    `;
+    `);
   }
 
-  function scheduleRender() {
-    if (state.renderTimer) clearTimeout(state.renderTimer);
-    state.renderTimer = setTimeout(() => {
+  function scheduleRender(immediate = false) {
+    if (immediate) {
+      state.microQueued = false;
       renderTransportStageNow(0);
       if (state.modalTransIdx !== null) renderFullscreenModal();
-    }, 30);
+      return;
+    }
+    if (state.microQueued) return;
+    state.microQueued = true;
+    Promise.resolve().then(() => {
+      state.microQueued = false;
+      renderTransportStageNow(0);
+      if (state.modalTransIdx !== null) renderFullscreenModal();
+    });
   }
 
   // ==========================================================================
@@ -1880,44 +1833,44 @@
     if (act === 'mode-pro') {
       state.proMode = true;
       state.settingsOpen = false;
-      renderTransportStageNow();
+      renderTransportStageNow(0);
     } else if (act === 'mode-raw') {
       if (vm.isEditor) {
         state.proMode = false;
         state.settingsOpen = false;
-        renderTransportStageNow();
+        renderTransportStageNow(0);
       }
     } else if (act === 'toggle-settings') {
       state.settingsOpen = !state.settingsOpen;
-      renderTransportStageNow();
+      renderTransportStageNow(0);
     } else if (act === 'filter') {
       state.activeFilter = el.getAttribute('data-filter') || 'ALL';
-      renderTransportStageNow();
+      renderTransportStageNow(0);
     } else if (act === 'add-trans') {
       if (vm.isEditor && typeof vm.addTransport === 'function') {
         vm.addTransport();
-        scheduleRender();
+        scheduleRender(false);
       }
     } else if (act === 'edit-trans') {
       if (vm.isEditor && list[idx]) {
         list[idx].isLocked = false;
-        scheduleRender();
+        scheduleRender(false);
       }
     } else if (act === 'lock-all') {
       if (vm.isEditor) {
         list.forEach(t => { t.isLocked = true; });
         state.proMode = true;
-        scheduleRender();
+        scheduleRender(false);
       }
     } else if (act === 'move-up') {
       if (vm.isEditor && typeof vm.moveTransportUp === 'function') {
         vm.moveTransportUp(idx);
-        scheduleRender();
+        scheduleRender(false);
       }
     } else if (act === 'move-down') {
       if (vm.isEditor && typeof vm.moveTransportDown === 'function') {
         vm.moveTransportDown(idx);
-        scheduleRender();
+        scheduleRender(false);
       }
     } else if (act === 'delete-trans') {
       if (vm.isEditor && typeof vm.removeTransport === 'function') {
@@ -1925,11 +1878,11 @@
         if (typeof vm.customConfirm === 'function') {
           vm.customConfirm(`確定要刪除「${label}」嗎？`, () => {
             vm.removeTransport(idx);
-            scheduleRender();
+            scheduleRender(false);
           });
         } else {
           vm.removeTransport(idx);
-          scheduleRender();
+          scheduleRender(false);
         }
       }
     } else if (act === 'copy') {
@@ -1981,10 +1934,12 @@
 
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && state.modalTransIdx !== null) {
+        if (vm.activeImage) return;
         closeFullscreenModal();
       }
     });
 
+    // 使用 flush: 'post' 在瀏覽器繪製前同步完成替換，徹底消除分頁切換閃爍
     if (typeof vm.$watch === 'function') {
       vm.$watch(() => vm.appState, () => scheduleRender(true), { flush: 'post' });
       vm.$watch(() => vm.currentView, (view) => {
@@ -2003,7 +1958,7 @@
     } else {
       setInterval(() => {
         if (vm.appState === 'TRIP' && vm.currentView === '交通') {
-          renderTransportStageNow();
+          renderTransportStageNow(0);
         }
       }, 600);
     }
@@ -2023,34 +1978,6 @@
         clearInterval(timer);
       }
     }, 30);
-  }
-        scheduleRender();
-      });
-      vm.$watch(() => vm.tripData?.transports, () => scheduleRender(), { deep: true });
-      vm.$watch(() => vm.tripData?.startDate, () => scheduleRender());
-    } else {
-      setInterval(() => {
-        if (vm.appState === 'TRIP' && vm.currentView === '交通') {
-          renderTransportStageNow();
-        }
-      }, 600);
-    }
-
-    scheduleRender();
-  }
-
-  function bootstrap() {
-    let attempts = 0;
-    const timer = setInterval(() => {
-      attempts += 1;
-      const proxy = findVueProxy();
-      if (proxy) {
-        clearInterval(timer);
-        attachToVue(proxy);
-      } else if (attempts > 150) {
-        clearInterval(timer);
-      }
-    }, 100);
   }
 
   if (document.readyState === 'loading') {
