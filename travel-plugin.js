@@ -3,14 +3,14 @@
  * 智慧旅遊計畫 - 非侵入式全能外掛套件 (travel-plugin.js)
  * 架構：IIFE + Vue 3 Instance Safe Hooking + Isolated DOM Injection
  * 特點：完全不修改 index.html 主程式，所有 UI 渲染於 #app 外部獨立節點，零衝突、可隨時熱插拔
- *
- * 內含 6 大模組：
+ * 內含 7 大模組：
  *   1. ↩️ 上一步 / ↪️ 下一步 (Undo / Redo 歷史時光機，支援 Ctrl+Z / Ctrl+Y)
  *   2. 🛡️ 誤刪即時急救條 (偵測到任何項目減少時，底部跳出 6 秒快速復原提示)
  *   3. 🔍 全行程關鍵字搜尋 (搜遍行程/備忘錄/雨天備案/住宿/航班/交通/購物/行李/花費並一鍵跳轉)
  *   4. 💱 隨手匯率＆退稅計算機 (沿用系統即時匯率、支援免稅 10%/8%、折扣與多人分攤)
  *   5. 📋 重要資訊一鍵速抄卡 (彙整飯店中英文名/地址/電話、訂位代號、入境資訊，一鍵複製)
  *   6. ⬆️ 一鍵回頂部浮動按鈕 (自動避開右下角新增花費按鈕)
+ *   7. 🚆 交通視覺全面升級 (時間軸美化 ＋ 日系轉乘票卡 ＋ 整日電車路線動線圖)
  * ============================================================================
  */
 (function () {
@@ -39,12 +39,16 @@
     isRestoring: false,
     recordTimer: null,
     // UI 狀態
-    activeModal: null, // null | 'search' | 'calc' | 'copy'
+    activeModal: null, // null | 'search' | 'calc' | 'copy' | 'route' | 'ticket'
     toastTimer: null,
     scrollLocked: false,
     prevBodyOverflow: '',
     prevHtmlOverflow: '',
     searchFilter: 'ALL',
+    // 交通視覺模組狀態
+    routeDayIdx: 0,
+    ticketDayIdx: 0,
+    ticketSegIdx: 0,
     // 計算機狀態
     calcCurrency: 'JPY',
     calcCustomRate: null,
@@ -217,6 +221,76 @@
     return 'JPY';
   }
 
+  /**
+   * 交通時間友善格式化 (例：95 -> 1小時 35分)
+   */
+  function formatDurationCN(val) {
+    const m = parseInt(val, 10);
+    if (isNaN(m) || m <= 0) return '時間未設定';
+    if (m < 60) return `${m} 分鐘`;
+    const h = Math.floor(m / 60);
+    const rm = m % 60;
+    return rm > 0 ? `${h} 小時 ${rm} 分` : `${h} 小時`;
+  }
+
+  /**
+   * 依交通工具回傳專屬視覺配色主題與 Google Maps 導航模式
+   */
+  function getTransitTheme(method, customMethod) {
+    const m = method || '地鐵/捷運';
+    const map = {
+      '走路': { icon: '🚶', label: '步行移動', gmode: 'walking', railStyle: 'dashed', grad: 'linear-gradient(135deg,#10b981,#059669)', accent: '#059669', soft: '#ecfdf5', border: '#a7f3d0', text: '#065f46' },
+      '自駕': { icon: '🚗', label: '自駕開車', gmode: 'driving', railStyle: 'solid', grad: 'linear-gradient(135deg,#f97316,#ea580c)', accent: '#ea580c', soft: '#fff7ed', border: '#fed7aa', text: '#9a3412' },
+      '地鐵/捷運': { icon: '🚇', label: '地鐵 / 捷運', gmode: 'transit', railStyle: 'solid', grad: 'linear-gradient(135deg,#2563eb,#1d4ed8)', accent: '#2563eb', soft: '#eff6ff', border: '#bfdbfe', text: '#1e3a8a' },
+      '公車/客運': { icon: '🚌', label: '公車 / 客運', gmode: 'transit', railStyle: 'solid', grad: 'linear-gradient(135deg,#0d9488,#0f766e)', accent: '#0d9488', soft: '#f0fdfa', border: '#99f6e4', text: '#115e59' },
+      '計程車': { icon: '🚕', label: '計程車 / 包車', gmode: 'driving', railStyle: 'solid', grad: 'linear-gradient(135deg,#d97706,#b45309)', accent: '#d97706', soft: '#fffbeb', border: '#fde68a', text: '#78350f' },
+      '高鐵/新幹線': { icon: '🚄', label: '高鐵 / 新幹線', gmode: 'transit', railStyle: 'solid', grad: 'linear-gradient(135deg,#7c3aed,#6d28d9)', accent: '#7c3aed', soft: '#f5f3ff', border: '#ddd6fe', text: '#4c1d95' },
+      '台鐵/火車': { icon: '🚂', label: '鐵路 / 火車', gmode: 'transit', railStyle: 'solid', grad: 'linear-gradient(135deg,#4f46e5,#4338ca)', accent: '#4f46e5', soft: '#eef2ff', border: '#c7d2fe', text: '#312e81' },
+      '飛機': { icon: '✈️', label: '搭機移動', gmode: 'transit', railStyle: 'dashed', grad: 'linear-gradient(135deg,#0284c7,#0369a1)', accent: '#0284c7', soft: '#f0f9ff', border: '#bae6fd', text: '#0c4a6e' },
+      '渡輪': { icon: '🚢', label: '渡輪 / 船班', gmode: 'transit', railStyle: 'dashed', grad: 'linear-gradient(135deg,#0891b2,#0e7490)', accent: '#0891b2', soft: '#ecfeff', border: '#a5f3fc', text: '#164e63' }
+    };
+    if (map[m]) return map[m];
+    return {
+      icon: '📍',
+      label: (m === '自訂' && customMethod) ? customMethod : m,
+      gmode: 'transit',
+      railStyle: 'solid',
+      grad: 'linear-gradient(135deg,#ec4899,#be185d)',
+      accent: '#db2777',
+      soft: '#fdf2f8',
+      border: '#fbcfe8',
+      text: '#831843'
+    };
+  }
+
+  /**
+   * 萃取景點乾淨的導航查詢字詞（優先抓取網址經緯度，否則組合景點名與目的地）
+   */
+  function extractPlaceQuery(item, destination) {
+    if (!item) return destination || '';
+    if (item.map && typeof item.map === 'string') {
+      const coordMatch = item.map.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/);
+      if (coordMatch) return `${coordMatch[1]},${coordMatch[2]}`;
+    }
+    const act = (item.activity || '').replace(/[\u{1F300}-\u{1FAFF}]/gu, '').trim();
+    const dest = (destination || '').trim();
+    if (!act) return dest;
+    if (dest && dest.length <= 12 && !act.includes(dest)) {
+      return `${dest} ${act}`;
+    }
+    return act;
+  }
+
+  /**
+   * 產生安全的外開 Google Maps 路線導航網址（直接另開原生 App／分頁，絕不內嵌當機）
+   */
+  function buildMapsDirUrl(fromItem, toItem, method, destination) {
+    const origin = extractPlaceQuery(fromItem, destination);
+    const dest = extractPlaceQuery(toItem, destination);
+    const theme = getTransitTheme(method);
+    return `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(origin)}&destination=${encodeURIComponent(dest)}&travelmode=${encodeURIComponent(theme.gmode)}`;
+  }
+
   // ==========================================================================
   // 3. 獨立外掛樣式注入 (完全 Scoped，不干擾主頁面樣式)
   // ==========================================================================
@@ -232,13 +306,13 @@
       /* 底部左下懸浮膠囊工具列 */
       .stp-dock {
         position: fixed;
-        left: 14px;
-        bottom: 18px;
+        left: 10px;
+        bottom: 16px;
         z-index: 160;
         display: flex;
         align-items: center;
-        gap: 6px;
-        padding: 6px 8px;
+        gap: 4px;
+        padding: 5px 7px;
         background: rgba(17, 24, 39, 0.88);
         backdrop-filter: blur(12px);
         -webkit-backdrop-filter: blur(12px);
@@ -246,6 +320,63 @@
         border-radius: 999px;
         box-shadow: 0 10px 28px rgba(0, 0, 0, 0.25);
         transition: opacity 0.22s ease, transform 0.22s ease;
+      }
+      .stp-dock.stp-hidden {
+        opacity: 0;
+        pointer-events: none;
+        transform: translateY(14px);
+      }
+      .stp-dock-btn {
+        position: relative;
+        height: 34px;
+        min-width: 34px;
+        padding: 0 8px;
+        border: none;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.11);
+        color: #ffffff;
+        font-size: 13px;
+        font-weight: 800;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 4px;
+        transition: background 0.15s ease, transform 0.12s ease, opacity 0.15s ease;
+        -webkit-tap-highlight-color: transparent;
+        white-space: nowrap;
+      }
+      .stp-dock-btn:hover:not(:disabled) {
+        background: rgba(255, 255, 255, 0.24);
+      }
+      .stp-dock-btn:active:not(:disabled) {
+        transform: scale(0.92);
+      }
+      .stp-dock-btn:disabled {
+        opacity: 0.32;
+        cursor: not-allowed;
+      }
+      .stp-dock-divider {
+        width: 1px;
+        height: 20px;
+        background: rgba(255, 255, 255, 0.2);
+        margin: 0 1px;
+      }
+      .stp-badge {
+        font-size: 10px;
+        background: rgba(255, 255, 255, 0.22);
+        color: #fef08a;
+        padding: 0 5px;
+        border-radius: 999px;
+        line-height: 15px;
+      }
+      .stp-btn-label {
+        display: none;
+      }
+      @media (min-width: 640px) {
+        .stp-btn-label { display: inline; }
+        .stp-dock { left: 20px; bottom: 22px; padding: 7px 10px; gap: 6px; }
+        .stp-dock-btn { height: 36px; min-width: 36px; padding: 0 10px; }
       }
       .stp-dock.stp-hidden {
         opacity: 0;
@@ -630,6 +761,452 @@
       }
       .stp-copy-btn:hover { background: #dbeafe; }
 
+      /* ====================================================================
+       * 方案 C-1：原本時間軸點對點交通膠囊非侵入式純 CSS 美化
+       * ==================================================================== */
+      #app .group > div[class*="h-[30px]"] {
+        height: 46px !important;
+        margin: 2px 0 !important;
+      }
+      /* 連接時間軸與交通膠囊的虛線軌道 */
+      #app .group > div[class*="h-[30px]"]::before {
+        content: "";
+        position: absolute;
+        left: -22px;
+        top: 50%;
+        width: 28px;
+        border-top: 2px dashed rgba(148, 163, 184, 0.55);
+        pointer-events: none;
+      }
+      /* 時間軸上的小型節點圓點 */
+      #app .group > div[class*="h-[30px]"]::after {
+        content: "";
+        position: absolute;
+        left: -22px;
+        top: 50%;
+        width: 9px;
+        height: 9px;
+        border-radius: 999px;
+        background: #ffffff;
+        border: 2px solid var(--theme-color, #3b82f6);
+        transform: translate(-50%, -50%);
+        box-shadow: 0 1px 4px rgba(0, 0, 0, 0.14);
+        pointer-events: none;
+      }
+      @media (min-width: 768px) {
+        #app .group > div[class*="h-[30px]"]::before {
+          left: -32px;
+          width: 38px;
+        }
+        #app .group > div[class*="h-[30px]"]::after {
+          left: -32px;
+        }
+      }
+      /* 交通膠囊本體升級：移至卡片左緣對齊不切邊、統一立體票卡感 */
+      #app .group > div[class*="h-[30px]"] > div[class*="rounded-full"] {
+        left: 6px !important;
+        transform: none !important;
+        cursor: pointer !important;
+        padding: 5px 12px !important;
+        gap: 5px !important;
+        box-shadow: 0 3px 12px rgba(15, 23, 42, 0.08) !important;
+        transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease !important;
+      }
+      #app .group > div[class*="h-[30px]"] > div[class*="rounded-full"]:hover {
+        transform: translateY(-1px) scale(1.03) !important;
+        box-shadow: 0 6px 18px rgba(15, 23, 42, 0.15) !important;
+      }
+      #app .group > div[class*="h-[30px]"] > div[class*="rounded-full"] > svg {
+        display: none !important;
+      }
+      #app .group > div[class*="h-[30px]"] > div[class*="rounded-full"].theme-bg::after {
+        content: "· 轉乘指引 ▸";
+        font-size: 10px;
+        font-weight: 800;
+        opacity: 0.92;
+        margin-left: 2px;
+      }
+      #app .group > div[class*="h-[30px]"] > div[class*="rounded-full"].bg-white {
+        border-color: #cbd5e1 !important;
+        background: linear-gradient(180deg, #ffffff, #f8fafc) !important;
+        color: #334155 !important;
+      }
+      #app .group > div[class*="h-[30px]"] > div[class*="rounded-full"].bg-white::after {
+        content: "· 票卡導航 ▸";
+        font-size: 10px;
+        font-weight: 800;
+        color: #3b82f6;
+        margin-left: 2px;
+      }
+
+      /* ====================================================================
+       * 方案 C-2：🚆 日系乘換案內風「點對點轉乘票卡」樣式
+       * ==================================================================== */
+      .stp-ticket-card {
+        background: #ffffff;
+        border-radius: 20px;
+        box-shadow: 0 8px 26px rgba(15, 23, 42, 0.09);
+        border: 1px solid #e2e8f0;
+        overflow: hidden;
+        position: relative;
+      }
+      .stp-ticket-route {
+        padding: 16px 16px 18px;
+        background: #ffffff;
+      }
+      .stp-ticket-end {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .stp-ticket-dot {
+        width: 14px;
+        height: 14px;
+        border-radius: 999px;
+        flex-shrink: 0;
+        border: 3px solid #ffffff;
+        box-shadow: 0 0 0 2px currentColor;
+      }
+      .stp-ticket-time {
+        font-size: 12px;
+        font-weight: 900;
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: #f1f5f9;
+        color: #334155;
+        flex-shrink: 0;
+        font-variant-numeric: tabular-nums;
+      }
+      .stp-ticket-place {
+        font-size: 15px;
+        font-weight: 900;
+        color: #0f172a;
+        line-height: 1.3;
+        word-break: break-word;
+      }
+      .stp-ticket-rail-wrap {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 10px 0 10px 6px;
+      }
+      .stp-ticket-vrail {
+        width: 4px;
+        min-height: 44px;
+        border-radius: 999px;
+        flex-shrink: 0;
+      }
+      .stp-ticket-vrail.stp-dashed {
+        background: none !important;
+        width: 0;
+        margin-left: 1px;
+        border-left: 3px dashed;
+      }
+      .stp-ticket-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 7px 13px;
+        border-radius: 14px;
+        border: 1.5px solid;
+        font-size: 13px;
+        font-weight: 900;
+        flex-wrap: wrap;
+      }
+      /* 票券打孔虛線分隔條 */
+      .stp-ticket-perf {
+        position: relative;
+        border-top: 2px dashed #cbd5e1;
+        margin: 0 14px;
+        height: 1px;
+      }
+      .stp-ticket-perf::before,
+      .stp-ticket-perf::after {
+        content: "";
+        position: absolute;
+        top: -11px;
+        width: 20px;
+        height: 20px;
+        border-radius: 999px;
+        background: #f8fafc;
+        border: 1px solid #e2e8f0;
+      }
+      .stp-ticket-perf::before { left: -24px; }
+      .stp-ticket-perf::after { right: -24px; }
+
+      .stp-ticket-steps {
+        padding: 16px;
+        background: #ffffff;
+      }
+      .stp-step-list {
+        position: relative;
+        padding-left: 26px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .stp-step-list::before {
+        content: "";
+        position: absolute;
+        left: 11px;
+        top: 10px;
+        bottom: 10px;
+        width: 2.5px;
+        background: #e2e8f0;
+        border-radius: 999px;
+      }
+      .stp-step-item {
+        position: relative;
+        background: #f8fafc;
+        border: 1px solid #e2e8f0;
+        border-radius: 12px;
+        padding: 9px 12px;
+        font-size: 13px;
+        font-weight: 700;
+        color: #1e293b;
+        line-height: 1.45;
+      }
+      .stp-step-icon {
+        position: absolute;
+        left: -26px;
+        top: 8px;
+        width: 24px;
+        height: 24px;
+        border-radius: 999px;
+        background: #ffffff;
+        border: 2px solid;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 12px;
+        box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
+      }
+      .stp-ticket-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-top: 14px;
+      }
+      .stp-btn-primary {
+        flex: 1;
+        min-width: 150px;
+        text-decoration: none;
+        border: none;
+        border-radius: 13px;
+        padding: 11px 14px;
+        font-size: 13px;
+        font-weight: 900;
+        color: #ffffff;
+        background: linear-gradient(135deg, #2563eb, #1d4ed8);
+        box-shadow: 0 6px 16px rgba(37, 99, 235, 0.25);
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        transition: transform 0.15s ease, filter 0.15s ease;
+      }
+      .stp-btn-primary:hover { filter: brightness(1.06); transform: translateY(-1px); }
+      .stp-btn-secondary {
+        border: 1.5px solid #cbd5e1;
+        border-radius: 13px;
+        padding: 10px 13px;
+        font-size: 12px;
+        font-weight: 800;
+        color: #334155;
+        background: #ffffff;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 5px;
+      }
+      .stp-btn-secondary:hover { background: #f1f5f9; }
+      .stp-ticket-nav {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 11px 16px;
+        background: #ffffff;
+        border-top: 1px solid #e2e8f0;
+        flex-shrink: 0;
+      }
+      .stp-nav-btn {
+        border: 1.5px solid #e2e8f0;
+        background: #f8fafc;
+        color: #1e293b;
+        border-radius: 11px;
+        padding: 7px 12px;
+        font-size: 12px;
+        font-weight: 800;
+        cursor: pointer;
+      }
+      .stp-nav-btn:hover:not(:disabled) { background: #e2e8f0; }
+      .stp-nav-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+
+      /* ====================================================================
+       * 方案 C-3：🗺️ 整日電車路線動線總覽圖樣式
+       * ==================================================================== */
+      .stp-route-dash {
+        background: linear-gradient(135deg, #0f172a, #1e293b);
+        color: #ffffff;
+        border-radius: 16px;
+        padding: 13px 14px;
+        margin-bottom: 14px;
+      }
+      .stp-dash-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 8px;
+      }
+      .stp-dash-cell {
+        background: rgba(255, 255, 255, 0.08);
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        border-radius: 12px;
+        padding: 8px 6px;
+        text-align: center;
+      }
+      .stp-dash-lbl {
+        font-size: 10px;
+        font-weight: 700;
+        color: #cbd5e1;
+      }
+      .stp-dash-val {
+        font-size: 14px;
+        font-weight: 900;
+        color: #fef08a;
+        margin-top: 2px;
+      }
+      .stp-ratio-bar {
+        display: flex;
+        height: 6px;
+        border-radius: 999px;
+        overflow: hidden;
+        background: rgba(255, 255, 255, 0.14);
+        margin-top: 10px;
+      }
+      .stp-station-card {
+        display: flex;
+        align-items: center;
+        gap: 11px;
+        background: #ffffff;
+        border: 1.5px solid #e2e8f0;
+        border-radius: 16px;
+        padding: 10px 12px;
+        box-shadow: 0 3px 10px rgba(15, 23, 42, 0.04);
+      }
+      .stp-station-badge {
+        width: 30px;
+        height: 30px;
+        border-radius: 999px;
+        color: #ffffff;
+        font-size: 12px;
+        font-weight: 900;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        box-shadow: 0 3px 8px rgba(0, 0, 0, 0.15);
+      }
+      .stp-station-thumb {
+        width: 44px;
+        height: 44px;
+        border-radius: 10px;
+        object-fit: cover;
+        border: 1px solid #e2e8f0;
+        flex-shrink: 0;
+      }
+      .stp-station-info {
+        flex: 1;
+        min-width: 0;
+      }
+      .stp-station-time {
+        font-size: 11px;
+        font-weight: 900;
+        color: #2563eb;
+      }
+      .stp-station-name {
+        font-size: 14px;
+        font-weight: 900;
+        color: #0f172a;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .stp-seg-row {
+        display: flex;
+        align-items: stretch;
+        gap: 12px;
+        padding: 6px 0 6px 14px;
+      }
+      .stp-seg-rail {
+        width: 4px;
+        border-radius: 999px;
+        flex-shrink: 0;
+        margin: -6px 0;
+      }
+      .stp-seg-rail.stp-dashed {
+        background: none !important;
+        width: 0;
+        margin-left: 1px;
+        margin-right: 1px;
+        border-left: 3.5px dashed;
+      }
+      .stp-seg-card {
+        flex: 1;
+        min-width: 0;
+        border: 1.5px solid;
+        border-radius: 14px;
+        padding: 9px 11px;
+        cursor: pointer;
+        transition: transform 0.15s ease, box-shadow 0.15s ease;
+      }
+      .stp-seg-card:hover {
+        transform: translateY(-1px);
+        box-shadow: 0 6px 14px rgba(15, 23, 42, 0.08);
+      }
+      .stp-seg-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .stp-seg-title {
+        font-size: 12.5px;
+        font-weight: 900;
+        display: flex;
+        align-items: center;
+        gap: 5px;
+      }
+      .stp-seg-actions {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        flex-shrink: 0;
+      }
+      .stp-mini-btn {
+        border: none;
+        border-radius: 8px;
+        padding: 4px 8px;
+        font-size: 11px;
+        font-weight: 800;
+        cursor: pointer;
+        text-decoration: none;
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+      }
+      .stp-seg-steps-preview {
+        margin-top: 6px;
+        padding-top: 6px;
+        border-top: 1px dashed rgba(0, 0, 0, 0.12);
+        font-size: 11px;
+        font-weight: 700;
+        color: #334155;
+        line-height: 1.45;
+      }
+
       /* 列印 PDF 時徹底隱藏所有外掛介面 */
       @media print {
         #stp-plugin-root { display: none !important; }
@@ -661,6 +1238,9 @@
         <span>↪️</span><span class="stp-btn-label">下一步</span><span id="stp-redo-badge" class="stp-badge" style="display:none;">0</span>
       </button>
       <div id="stp-undo-divider" class="stp-dock-divider"></div>
+      <button type="button" id="stp-btn-route" class="stp-dock-btn" title="整日電車交通動線圖">
+        <span>🚆</span><span class="stp-btn-label">動線</span>
+      </button>
       <button type="button" id="stp-btn-search" class="stp-dock-btn" title="全行程關鍵字搜尋 (Ctrl+K)">
         <span>🔍</span><span class="stp-btn-label">搜尋</span>
       </button>
@@ -704,6 +1284,7 @@
 
     btnUndoEl.addEventListener('click', performUndo);
     btnRedoEl.addEventListener('click', performRedo);
+    document.getElementById('stp-btn-route').addEventListener('click', () => openRouteMap());
     document.getElementById('stp-btn-search').addEventListener('click', () => openModal('search'));
     document.getElementById('stp-btn-calc').addEventListener('click', () => openModal('calc'));
     document.getElementById('stp-btn-copy').addEventListener('click', () => openModal('copy'));
@@ -1010,8 +1591,38 @@
     if (type === 'search') renderSearchModal();
     else if (type === 'calc') renderCalcModal();
     else if (type === 'copy') renderCopyModal();
+    else if (type === 'route') renderRouteMapModal();
+    else if (type === 'ticket') renderTransitTicketModal();
 
     bindBackdropScrollGuard();
+  }
+
+  function openRouteMap(dayIdx) {
+    const vm = state.vm;
+    if (!vm || vm.appState !== 'TRIP') return;
+    const days = vm.tripData?.itinerary || [];
+    if (days.length === 0) {
+      showToast('目前還沒有排定行程天數喔！', { duration: 2200 });
+      return;
+    }
+    if (typeof dayIdx === 'number' && dayIdx >= 0 && dayIdx < days.length) {
+      state.routeDayIdx = dayIdx;
+    } else if (typeof vm.activeDayTab === 'number' && vm.activeDayTab >= 0 && vm.activeDayTab < days.length) {
+      state.routeDayIdx = vm.activeDayTab;
+    } else if (state.routeDayIdx >= days.length) {
+      state.routeDayIdx = 0;
+    }
+    openModal('route');
+  }
+
+  function openTransitTicket(dayIdx, segIdx) {
+    const vm = state.vm;
+    if (!vm || vm.appState !== 'TRIP') return;
+    const day = vm.tripData?.itinerary?.[dayIdx];
+    if (!day || !Array.isArray(day.items) || segIdx < 0 || segIdx >= day.items.length - 1) return;
+    state.ticketDayIdx = dayIdx;
+    state.ticketSegIdx = segIdx;
+    openModal('ticket');
   }
 
   // --------------------------------------------------------------------------
@@ -1599,6 +2210,331 @@
     });
   }
 
+  // --------------------------------------------------------------------------
+  // 模組五（方案 A）：🚆 日系乘換案內風「點對點轉乘導航票卡」
+  // --------------------------------------------------------------------------
+  function renderTransitTicketModal() {
+    const vm = state.vm;
+    const itinerary = vm.tripData?.itinerary || [];
+    const dayIdx = state.ticketDayIdx;
+    const segIdx = state.ticketSegIdx;
+    const day = itinerary[dayIdx];
+    if (!day || !Array.isArray(day.items) || segIdx >= day.items.length - 1) {
+      closeModal();
+      return;
+    }
+
+    const fromItem = day.items[segIdx] || {};
+    const toItem = day.items[segIdx + 1] || {};
+    const transit = (day.transit && day.transit[segIdx]) ? day.transit[segIdx] : { method: '地鐵/捷運', duration: 0, steps: [] };
+    const totalSegs = Math.max(0, day.items.length - 1);
+    const theme = getTransitTheme(transit.method, transit.customMethod);
+    const dirUrl = buildMapsDirUrl(fromItem, toItem, transit.method, vm.tripData?.destination);
+    const steps = Array.isArray(transit.steps) ? transit.steps.filter(s => s && (s.text || s.icon)) : [];
+
+    const stepsHtml = steps.length > 0
+      ? `
+        <div style="font-size:11px;font-weight:900;color:#475569;margin-bottom:10px;display:flex;align-items:center;justify-content:space-between;">
+          <span>🚏 詳細轉乘步驟指引</span>
+          <span style="background:${theme.soft};color:${theme.text};border:1px solid ${theme.border};padding:1px 8px;border-radius:999px;font-size:10px;">共 ${steps.length} 步驟</span>
+        </div>
+        <div class="stp-step-list">
+          ${steps.map((st, idx) => `
+            <div class="stp-step-item">
+              <div class="stp-step-icon" style="border-color:${theme.accent};">${esc(st.icon || '🚶')}</div>
+              <div style="font-size:10px;font-weight:800;color:#64748b;margin-bottom:2px;">STEP ${idx + 1}</div>
+              <div>${esc(st.text || '未填寫步驟說明')}</div>
+            </div>
+          `).join('')}
+        </div>
+      `
+      : `
+        <div style="background:${theme.soft};border:1px dashed ${theme.border};border-radius:14px;padding:14px;text-align:center;">
+          <div style="font-size:13px;font-weight:900;color:${theme.text};">💡 尚未填寫細部轉乘步驟</div>
+          <div style="font-size:11px;font-weight:700;color:#64748b;margin-top:4px;line-height:1.5;">
+            可直接點下方按鈕開啟 Google Maps 查詢即時班次與路線；<br>若想自訂月台／出口筆記，可在編輯模式的「📝 備註」中補充！
+          </div>
+        </div>
+      `;
+
+    modalHostEl.innerHTML = `
+      <div class="stp-backdrop" id="stp-backdrop">
+        <div class="stp-modal">
+          <div class="stp-modal-head" style="background:${theme.grad};">
+            <div>
+              <div style="font-size:10px;font-weight:800;opacity:0.88;letter-spacing:0.6px;">
+                DAY ${dayIdx + 1} · ${(esc((day.dateStr || '').split(' ')[0]))} · TRANSIT PASS
+              </div>
+              <h3 class="stp-modal-title" style="margin-top:2px;">
+                <span>${theme.icon}</span>
+                <span>${esc(theme.label)}轉乘票卡</span>
+              </h3>
+            </div>
+            <button type="button" class="stp-close-btn" id="stp-modal-close">✕</button>
+          </div>
+
+          <div class="stp-modal-body">
+            <div class="stp-ticket-card">
+              <!-- 上半票券：出發 ➔ 抵達軌跡看板 -->
+              <div class="stp-ticket-route">
+                <div class="stp-ticket-end">
+                  <div class="stp-ticket-dot" style="background:${theme.accent};color:${theme.accent};"></div>
+                  <span class="stp-ticket-time">出發 ${esc(fromItem.endTime || fromItem.startTime || '--:--')}</span>
+                  <div class="stp-ticket-place">${esc(fromItem.activity || '起點景點')}</div>
+                </div>
+
+                <div class="stp-ticket-rail-wrap">
+                  <div class="stp-ticket-vrail ${theme.railStyle === 'dashed' ? 'stp-dashed' : ''}"
+                       style="${theme.railStyle === 'dashed' ? `border-left-color:${theme.accent};` : `background:${theme.accent};`}"></div>
+                  <div class="stp-ticket-pill" style="background:${theme.soft};border-color:${theme.border};color:${theme.text};">
+                    <span style="font-size:16px;">${theme.icon}</span>
+                    <span>${esc(theme.label)}</span>
+                    <span style="opacity:0.4;">|</span>
+                    <span>⏱️ ${esc(formatDurationCN(transit.duration))}</span>
+                  </div>
+                </div>
+
+                <div class="stp-ticket-end">
+                  <div class="stp-ticket-dot" style="background:#ffffff;color:${theme.accent};"></div>
+                  <span class="stp-ticket-time" style="background:${theme.soft};color:${theme.text};">抵達 ${esc(toItem.startTime || '--:--')}</span>
+                  <div class="stp-ticket-place">${esc(toItem.activity || '終點景點')}</div>
+                </div>
+              </div>
+
+              <!-- 票券打孔虛線 -->
+              <div class="stp-ticket-perf"></div>
+
+              <!-- 下半票券：轉乘步驟與導航按鈕 -->
+              <div class="stp-ticket-steps">
+                ${stepsHtml}
+
+                <div class="stp-ticket-actions">
+                  <a href="${esc(dirUrl)}" target="_blank" rel="noopener noreferrer" class="stp-btn-primary" style="background:${theme.grad};">
+                    <span>🗺️</span><span>Google Maps 路線導航</span>
+                  </a>
+                  <button type="button" id="stp-ticket-to-daymap" class="stp-btn-secondary">
+                    <span>🚆</span><span>本日總動線</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 底部前後段切換列 -->
+          <div class="stp-ticket-nav">
+            <button type="button" id="stp-seg-prev" class="stp-nav-btn" ${segIdx <= 0 ? 'disabled' : ''}>◀ 上一段</button>
+            <span style="font-size:12px;font-weight:900;color:#475569;">第 ${segIdx + 1} / ${totalSegs} 段移動</span>
+            <button type="button" id="stp-seg-next" class="stp-nav-btn" ${segIdx >= totalSegs - 1 ? 'disabled' : ''}>下一段 ▶</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    document.getElementById('stp-backdrop').addEventListener('click', (e) => {
+      if (e.target.id === 'stp-backdrop') closeModal();
+    });
+    document.getElementById('stp-modal-close').addEventListener('click', closeModal);
+    document.getElementById('stp-ticket-to-daymap').addEventListener('click', () => {
+      openRouteMap(dayIdx);
+    });
+    document.getElementById('stp-seg-prev').addEventListener('click', () => {
+      if (state.ticketSegIdx > 0) openTransitTicket(dayIdx, state.ticketSegIdx - 1);
+    });
+    document.getElementById('stp-seg-next').addEventListener('click', () => {
+      if (state.ticketSegIdx < totalSegs - 1) openTransitTicket(dayIdx, state.ticketSegIdx + 1);
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // 模組六（方案 B）：🗺️ 整日電車路線動線總覽圖
+  // --------------------------------------------------------------------------
+  function renderRouteMapModal() {
+    const vm = state.vm;
+    const itinerary = vm.tripData?.itinerary || [];
+    if (itinerary.length === 0) {
+      closeModal();
+      return;
+    }
+
+    const dayIdx = Math.min(Math.max(0, state.routeDayIdx), itinerary.length - 1);
+    state.routeDayIdx = dayIdx;
+    const day = itinerary[dayIdx] || { items: [], transit: [] };
+    const items = Array.isArray(day.items) ? day.items : [];
+    const transits = Array.isArray(day.transit) ? day.transit : [];
+    const dayColor = day.themeColor || vm.tripData?.themeColor || '#2563eb';
+
+    // 計算當日移動體力統計
+    let totalMin = 0;
+    let walkMin = 0;
+    let rideMin = 0;
+    const segCount = Math.max(0, items.length - 1);
+    for (let i = 0; i < segCount; i++) {
+      const tr = transits[i] || {};
+      const mins = Math.max(0, parseInt(tr.duration, 10) || 0);
+      totalMin += mins;
+      if (tr.method === '走路') walkMin += mins;
+      else rideMin += mins;
+    }
+    const walkPct = totalMin > 0 ? Math.round((walkMin / totalMin) * 100) : 0;
+    const ridePct = totalMin > 0 ? 100 - walkPct : 0;
+
+    // 組合車站與交通段路線圖
+    let timelineHtml = '';
+    if (items.length === 0) {
+      timelineHtml = `
+        <div style="text-align:center;padding:34px 14px;background:#ffffff;border:1.5px dashed #cbd5e1;border-radius:16px;color:#94a3b8;font-weight:800;font-size:13px;">
+          Day ${dayIdx + 1} 尚未安排景點行程喔！
+        </div>
+      `;
+    } else {
+      items.forEach((item, i) => {
+        const timeRange = `${item.startTime || '--:--'}${item.endTime && item.endTime !== item.startTime ? ' - ' + item.endTime : ''}`;
+        const thumbHtml = (Array.isArray(item.images) && item.images.length > 0)
+          ? `<img src="${esc(item.images[0])}" class="stp-station-thumb" alt="">`
+          : '';
+        const mapBtnHtml = item.map
+          ? `<a href="${esc(item.map)}" target="_blank" rel="noopener noreferrer" class="stp-mini-btn" style="background:#eff6ff;color:#2563eb;border:1px solid #bfdbfe;" title="開啟景點地圖">📍</a>`
+          : '';
+
+        timelineHtml += `
+          <div class="stp-station-card">
+            <div class="stp-station-badge" style="background:${esc(dayColor)};">${String(i + 1).padStart(2, '0')}</div>
+            ${thumbHtml}
+            <div class="stp-station-info">
+              <div class="stp-station-time" style="color:${esc(dayColor)};">
+                ${esc(item.category && item.category !== '🔵' ? item.category : '📍')} ${esc(timeRange)}
+              </div>
+              <div class="stp-station-name">${esc(item.activity || '未命名行程')}</div>
+            </div>
+            ${mapBtnHtml}
+          </div>
+        `;
+
+        if (i < items.length - 1) {
+          const tr = transits[i] || { method: '地鐵/捷運', duration: 0, steps: [] };
+          const theme = getTransitTheme(tr.method, tr.customMethod);
+          const dirUrl = buildMapsDirUrl(item, items[i + 1], tr.method, vm.tripData?.destination);
+          const steps = Array.isArray(tr.steps) ? tr.steps.filter(s => s && s.text) : [];
+          const stepsPreview = steps.length > 0
+            ? `<div class="stp-seg-steps-preview">${steps.map(s => `${esc(s.icon || '🚶')} ${esc(s.text)}`).join(' <span style="opacity:0.45;">➔</span> ')}</div>`
+            : '';
+
+          timelineHtml += `
+            <div class="stp-seg-row">
+              <div class="stp-seg-rail ${theme.railStyle === 'dashed' ? 'stp-dashed' : ''}"
+                   style="${theme.railStyle === 'dashed' ? `border-left-color:${theme.accent};` : `background:${theme.accent};`}"></div>
+              <div class="stp-seg-card" data-open-seg="${i}" style="background:${theme.soft};border-color:${theme.border};">
+                <div class="stp-seg-top">
+                  <div class="stp-seg-title" style="color:${theme.text};">
+                    <span style="font-size:15px;">${theme.icon}</span>
+                    <span>${esc(theme.label)}</span>
+                    <span style="background:#ffffff;color:${theme.text};border:1px solid ${theme.border};padding:1px 7px;border-radius:999px;font-size:11px;">${esc(formatDurationCN(tr.duration))}</span>
+                  </div>
+                  <div class="stp-seg-actions">
+                    <button type="button" class="stp-mini-btn" data-open-seg="${i}" style="background:${theme.accent};color:#ffffff;">🎫 票卡</button>
+                    <a href="${esc(dirUrl)}" target="_blank" rel="noopener noreferrer" class="stp-mini-btn" data-stop-card="1" style="background:#ffffff;color:#1d4ed8;border:1px solid #bfdbfe;">🧭 導航</a>
+                  </div>
+                </div>
+                ${stepsPreview}
+              </div>
+            </div>
+          `;
+        }
+      });
+
+      if (items.length === 1) {
+        timelineHtml += `<div style="text-align:center;font-size:11px;font-weight:700;color:#64748b;margin-top:10px;">本日目前只有 1 個景點，新增第 2 個景點後即會自動繪製交通動線！</div>`;
+      }
+    }
+
+    modalHostEl.innerHTML = `
+      <div class="stp-backdrop" id="stp-backdrop">
+        <div class="stp-modal" style="max-width:540px;">
+          <div class="stp-modal-head" style="background:linear-gradient(135deg,#1e293b,#0f172a);">
+            <div>
+              <h3 class="stp-modal-title">🚆 整日電車路線動線圖</h3>
+              <div style="font-size:11px;font-weight:700;color:#94a3b8;margin-top:2px;">
+                Day ${dayIdx + 1} · ${esc(day.dateStr || '')}（點擊任一段交通可開啟轉乘票卡）
+              </div>
+            </div>
+            <button type="button" class="stp-close-btn" id="stp-modal-close">✕</button>
+          </div>
+
+          <div class="stp-modal-body" id="stp-route-body">
+            <!-- 天數快速切換列 -->
+            <div class="stp-filter-row" id="stp-route-days" style="padding-top:0;margin-bottom:10px;">
+              ${itinerary.map((d, idx) => `
+                <button type="button" class="stp-pill ${idx === dayIdx ? 'stp-active' : ''}" data-day="${idx}"
+                        style="${idx === dayIdx ? `background:${esc(d.themeColor || dayColor)};border-color:${esc(d.themeColor || dayColor)};` : ''}">
+                  Day ${idx + 1} (${esc((d.dateStr || '').split(' ')[0].slice(5))})
+                </button>
+              `).join('')}
+            </div>
+
+            <!-- 移動體力儀表板 -->
+            <div class="stp-route-dash">
+              <div class="stp-dash-grid">
+                <div class="stp-dash-cell">
+                  <div class="stp-dash-lbl">⏱️ 本日總移動</div>
+                  <div class="stp-dash-val">${esc(totalMin > 0 ? formatDurationCN(totalMin) : '0 分鐘')}</div>
+                </div>
+                <div class="stp-dash-cell">
+                  <div class="stp-dash-lbl">🚶 累積步行</div>
+                  <div class="stp-dash-val" style="color:${walkMin >= 60 ? '#fca5a5' : '#6ee7b7'};">${esc(walkMin > 0 ? formatDurationCN(walkMin) : '0 分鐘')}</div>
+                </div>
+                <div class="stp-dash-cell">
+                  <div class="stp-dash-lbl">🚆 乘車 / 開車</div>
+                  <div class="stp-dash-val" style="color:#93c5fd;">${esc(rideMin > 0 ? formatDurationCN(rideMin) : '0 分鐘')}</div>
+                </div>
+              </div>
+              ${totalMin > 0 ? `
+                <div class="stp-ratio-bar" title="綠色為步行比例，藍色為搭車/開車比例">
+                  <div style="width:${walkPct}%;background:#34d399;"></div>
+                  <div style="width:${ridePct}%;background:#60a5fa;"></div>
+                </div>
+                <div style="display:flex;justify-content:space-between;font-size:10px;font-weight:700;color:#94a3b8;margin-top:5px;">
+                  <span>🟢 步行佔比 ${walkPct}%${walkMin >= 60 ? '（今天走比較多，記得穿好走的鞋👟）' : ''}</span>
+                  <span>🔵 交通工具 ${ridePct}%（共 ${segCount} 段）</span>
+                </div>
+              ` : ''}
+            </div>
+
+            <!-- 垂直地鐵路線圖 -->
+            <div id="stp-route-timeline">
+              ${timelineHtml}
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    document.getElementById('stp-backdrop').addEventListener('click', (e) => {
+      if (e.target.id === 'stp-backdrop') closeModal();
+    });
+    document.getElementById('stp-modal-close').addEventListener('click', closeModal);
+
+    // 切換天數
+    document.getElementById('stp-route-days').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-day]');
+      if (!btn) return;
+      openRouteMap(Number(btn.dataset.day));
+    });
+
+    // 點擊任一段交通卡 -> 進入方案 A 轉乘票卡
+    document.getElementById('stp-route-timeline').addEventListener('click', (e) => {
+      if (e.target.closest('[data-stop-card]')) return;
+      const segEl = e.target.closest('[data-open-seg]');
+      if (!segEl) return;
+      openTransitTicket(dayIdx, Number(segEl.dataset.openSeg));
+    });
+
+    // 將目前選中的 Day 標籤平滑捲至可視區
+    const activePill = document.querySelector('#stp-route-days .stp-pill.stp-active');
+    if (activePill && activePill.scrollIntoView) {
+      activePill.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+    }
+  }
+
   // ==========================================================================
   // 9. 全域快捷鍵與預覽文字被動複製掛鉤 (零 DOM 侵入)
   // ==========================================================================
@@ -1659,6 +2595,42 @@
         if (code && code !== '---') copyTextSafe(code, '訂位代號');
       }
     });
+
+    // 方案 C 核心掛鉤 (捕獲階段)：接管時間軸上所有交通膠囊點擊，開啟日系轉乘票卡
+    document.addEventListener('click', (e) => {
+      const vm = state.vm;
+      if (!vm || vm.appState !== 'TRIP' || vm.currentView !== '行程') return;
+      const target = e.target;
+      if (!target || !target.closest) return;
+
+      const pill = target.closest('#app .group > div[class*="h-[30px]"] > div[class*="rounded-full"]');
+      if (!pill) return;
+
+      const itemGroup = pill.closest('.group');
+      const ribbon = itemGroup && itemGroup.querySelector('.item-ribbon');
+      const segIdx = ribbon ? parseInt(ribbon.textContent.trim(), 10) - 1 : -1;
+      if (isNaN(segIdx) || segIdx < 0) return;
+
+      let dayIdx = -1;
+      let node = itemGroup ? itemGroup.parentElement : null;
+      while (node && node.id !== 'app') {
+        const h3 = node.querySelector(':scope > div > h3, :scope > h3');
+        if (h3) {
+          const m = (h3.textContent || '').match(/Day\s*(\d+)/i);
+          if (m) {
+            dayIdx = parseInt(m[1], 10) - 1;
+            break;
+          }
+        }
+        node = node.parentElement;
+      }
+
+      if (dayIdx >= 0 && vm.tripData?.itinerary?.[dayIdx]) {
+        e.preventDefault();
+        e.stopPropagation();
+        openTransitTicket(dayIdx, segIdx);
+      }
+    }, true);
   }
 
   // ==========================================================================
