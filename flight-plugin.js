@@ -63,7 +63,8 @@
     maskOrderNo: savedPrefs.maskOrderNo,
     settingsOpen: false,               // 編輯模式右上角「⚙️ 顯示設定」展開狀態
     modalFlightIdx: null,              // 全螢幕登機證檢視索引 (null 表示關閉)
-    renderTimer: null,
+    microQueued: false,
+    lastStageHtml: '',
     toastTimer: null,
     bodyPrevOverflow: '',
     htmlPrevOverflow: '',
@@ -1504,7 +1505,31 @@
       stage = document.createElement('div');
       stage.id = 'sfp-inline-stage';
       stage.addEventListener('click', handleStageOrModalClick);
+      state.lastStageHtml = '';
     }
+    if (nativeViewEl && nativeViewEl.parentElement && stage.nextSibling !== nativeViewEl) {
+      nativeViewEl.parentElement.insertBefore(stage, nativeViewEl);
+    }
+    return stage;
+  }
+
+  function setStageHtml(stage, html) {
+    if (!stage || state.lastStageHtml === html) return;
+    state.lastStageHtml = html;
+    stage.innerHTML = html;
+  }
+
+  function cleanupInlineStage() {
+    if (state.nativeViewEl) {
+      if (state.nativeViewEl.isConnected) {
+        try { state.nativeViewEl.removeAttribute('data-sfp-hidden'); } catch (e) {}
+      }
+      state.nativeViewEl = null;
+    }
+    const stage = document.getElementById('sfp-inline-stage');
+    if (stage) stage.remove();
+    state.lastStageHtml = '';
+  }
     if (nativeViewEl && nativeViewEl.parentElement && stage.nextSibling !== nativeViewEl) {
       nativeViewEl.parentElement.insertBefore(stage, nativeViewEl);
     }
@@ -1714,8 +1739,44 @@
     const nativeViewEl = findNativeFlightView();
     if (!nativeViewEl) {
       if (retryCount < 10) {
-        setTimeout(() => renderFlightStageNow(retryCount + 1), 80);
+        requestAnimationFrame(() => renderFlightStageNow(retryCount + 1));
       }
+      return;
+    }
+    state.nativeViewEl = nativeViewEl;
+    const stage = ensureInlineStage(nativeViewEl);
+
+    const flights = Array.isArray(vm.tripData?.flights) ? vm.tripData.flights : [];
+    const hasUnlocked = Boolean(vm.isEditor && flights.some(f => !f.isLocked));
+
+    // 預覽模式與朋友分享連結：強制只顯示精美登機證，徹底移除原始版面
+    const effectiveProMode = vm.isEditor ? state.proMode : true;
+
+    // 狀態 A：僅限「編輯者」於編輯模式手動切換檢視原始卡片
+    if (vm.isEditor && !effectiveProMode) {
+      nativeViewEl.removeAttribute('data-sfp-hidden');
+      setStageHtml(stage, `
+        <div class="sfp-mode-banner">
+          <div class="sfp-mode-banner-text">
+            📋 目前暫時顯示原始卡片版面（預覽與分享連結只會呈現精美登機證）
+          </div>
+          <button type="button" class="sfp-mode-banner-btn" data-act="mode-pro">✨ 返回登機證</button>
+        </div>
+      `);
+      return;
+    }
+
+    // 狀態 B：有航班處於解鎖編輯中 -> 保留原生 Vue 表單 100% 正常運作，上方掛上快速返回條
+    if (hasUnlocked) {
+      nativeViewEl.removeAttribute('data-sfp-hidden');
+      setStageHtml(stage, `
+        <div class="sfp-mode-banner">
+          <div class="sfp-mode-banner-text">
+            ✏️ 目前有航班正在編輯中，編輯完成後點擊卡片右上角 💾 即可回到登機證介面
+          </div>
+          <button type="button" class="sfp-mode-banner-btn" data-act="lock-all">💾 全部完成並看登機證</button>
+        </div>
+      `);
       return;
     }
     state.nativeViewEl = nativeViewEl;
@@ -1877,7 +1938,7 @@
       ? `<div class="sfp-top-actions">${ownerVaultBtnHtml}${editorSettingBtnHtml}${addFlightBtnHtml}</div>`
       : '';
 
-    stage.innerHTML = `
+    setStageHtml(stage, `
       <div class="sfp-topbar">
         <h2 class="sfp-title">✈️ 航班登機證</h2>
         ${topActionsHtml}
@@ -1886,14 +1947,63 @@
       ${dashHtml}
       ${orderVaultHtml}
       ${cardsHtml}
-    `;
+    `);
   }
 
-  function scheduleRender() {
-    if (state.renderTimer) clearTimeout(state.renderTimer);
-    state.renderTimer = setTimeout(() => {
+  function scheduleRender(immediate = false) {
+    if (immediate) {
+      state.microQueued = false;
       renderFlightStageNow(0);
       if (state.modalFlightIdx !== null) renderFullscreenModal();
+      return;
+    }
+    if (state.microQueued) return;
+    state.microQueued = true;
+    Promise.resolve().then(() => {
+      state.microQueued = false;
+      renderFlightStageNow(0);
+      if (state.modalFlightIdx !== null) renderFullscreenModal();
+    });
+  }
+    // 監聽主程式相關響應式狀態，使用 flush:'post' 在瀏覽器繪製前同步完成替換（零閃爍）
+    if (typeof vm.$watch === 'function') {
+      vm.$watch(() => vm.appState, () => scheduleRender(true), { flush: 'post' });
+      vm.$watch(() => vm.currentView, (view) => {
+        if (view !== '航班') closeFullscreenModal();
+        scheduleRender(true);
+      }, { flush: 'post' });
+      vm.$watch(() => vm.isEditor, (editing) => {
+        if (!editing) {
+          state.proMode = true;
+          state.settingsOpen = false;
+        }
+        scheduleRender(true);
+      }, { flush: 'post' });
+      vm.$watch(() => vm.isOwner, () => scheduleRender(true), { flush: 'post' });
+      vm.$watch(() => vm.tripData?.flights, () => scheduleRender(false), { deep: true, flush: 'post' });
+      vm.$watch(() => vm.tripData?.startDate, () => scheduleRender(false), { flush: 'post' });
+    } else {
+      setInterval(() => {
+        if (vm.appState === 'TRIP' && vm.currentView === '航班') {
+          renderFlightStageNow();
+        }
+      }, 600);
+    }
+
+    scheduleRender(true);
+  }
+
+  function bootstrap() {
+    let attempts = 0;
+    const timer = setInterval(() => {
+      attempts += 1;
+      const proxy = findVueProxy();
+      if (proxy) {
+        clearInterval(timer);
+        attachToVue(proxy);
+      } else if (attempts > 400) {
+        clearInterval(timer);
+      }
     }, 30);
   }
 
