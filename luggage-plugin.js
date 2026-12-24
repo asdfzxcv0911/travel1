@@ -1025,6 +1025,7 @@
         touch-action: pan-y;
         background: #f8fafc;
         flex: 1;
+        min-height: 0;
         display: flex;
         flex-direction: column;
         gap: 12px;
@@ -1040,37 +1041,47 @@
         flex-shrink: 0;
       }
 
-      /* 模板庫分頁膠囊與清單 */
+      /* 模板庫頂部固定分頁選單（獨立於捲動區外，絕不被壓縮隱藏） */
+      .slp-tpl-tabs-bar {
+        background: #ffffff;
+        border-bottom: 1px solid #e2e8f0;
+        padding: 10px 14px;
+        flex-shrink: 0;
+      }
       .slp-tpl-tabs {
         display: flex;
+        flex-wrap: wrap;
         gap: 6px;
-        overflow-x: auto;
-        padding-bottom: 4px;
-        scrollbar-width: none;
       }
-      .slp-tpl-tabs::-webkit-scrollbar { display: none; }
       .slp-tpl-tab {
         border: 1.5px solid #e2e8f0;
-        background: #ffffff;
+        background: #f8fafc;
         color: #334155;
-        border-radius: 12px;
-        padding: 7px 11px;
+        border-radius: 999px;
+        padding: 5px 10px;
         font-size: 12px;
         font-weight: 800;
         cursor: pointer;
         white-space: nowrap;
         flex-shrink: 0;
+        transition: all 0.14s ease;
+      }
+      .slp-tpl-tab:hover {
+        background: #f1f5f9;
+        border-color: #cbd5e1;
       }
       .slp-tpl-tab.slp-active {
         background: #f59e0b;
         border-color: #f59e0b;
         color: #ffffff;
+        box-shadow: 0 2px 8px rgba(245, 158, 11, 0.28);
       }
       .slp-tpl-card {
         background: #ffffff;
         border: 1px solid #e2e8f0;
         border-radius: 16px;
         padding: 12px 13px;
+        flex-shrink: 0;
       }
       .slp-tpl-desc {
         font-size: 12px;
@@ -1735,7 +1746,7 @@
             <button type="button" class="slp-modal-close" data-act="close-modal">✕</button>
           </div>
 
-          <div class="slp-modal-body">
+          <div class="slp-tpl-tabs-bar">
             <div class="slp-tpl-tabs">
               ${PACKING_TEMPLATES.map(t => `
                 <button type="button" class="slp-tpl-tab ${t.key === tpl.key ? 'slp-active' : ''}" data-act="select-tpl" data-tpl="${esc(t.key)}">
@@ -1743,7 +1754,9 @@
                 </button>
               `).join('')}
             </div>
+          </div>
 
+          <div class="slp-modal-body">
             <div class="slp-tpl-card">
               <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;">
                 <div style="font-size:15px;font-weight:900;color:#0f172a;">${tpl.icon} ${esc(tpl.title)}</div>
