@@ -870,27 +870,6 @@
         color: #1e40af;
       }
 
-      /* 重點補充說明條（僅在房型／早餐／停車有較長文字或需顯示完整資訊時呈現） */
-      .shp-am-notes {
-        display: flex;
-        flex-direction: column;
-        gap: 4px;
-        background: #f8fafc;
-        border: 1px solid #e2e8f0;
-        border-radius: 12px;
-        padding: 7px 10px;
-      }
-      .shp-am-note-line {
-        font-size: 11.5px;
-        font-weight: 700;
-        color: #475569;
-        line-height: 1.4;
-        display: flex;
-        align-items: flex-start;
-        gap: 5px;
-        word-break: break-word;
-      }
-
       /* 地址與電話聯絡資訊卡 */
       .shp-contact-box {
         background: #f8fafc;
@@ -1507,30 +1486,11 @@
         `;
       }).join('');
 
-      // 僅在文字較長可能被小方塊截斷時，於下方補上清爽的完整補充列
-      const detailNotes = keyTiles.filter(t => {
-        if (!t.detail) return false;
-        if (t.key === 'breakfast' || t.key === 'parking') return true;
-        if (t.key === 'room') return t.detail.length > 8;
-        if (t.key === 'booking') return t.detail.length > 12;
-        return false;
-      });
-
       keyTilesHtml = `
         <div class="shp-amenities-block">
           <div class="shp-amenities-grid">
             ${tileItemsHtml}
           </div>
-          ${detailNotes.length > 0 ? `
-            <div class="shp-am-notes">
-              ${detailNotes.map(n => `
-                <div class="shp-am-note-line">
-                  <span style="flex-shrink:0;">${n.icon}</span>
-                  <span><strong>${esc(n.title)}：</strong>${esc(n.detail)}</span>
-                </div>
-              `).join('')}
-            </div>
-          ` : ''}
         </div>
       `;
     }
