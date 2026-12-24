@@ -5,9 +5,9 @@
  * 特點：完全不修改 index.html / travel-plugin.js / flight-plugin.js / transport-plugin.js
  * 內含核心特色：
  *   1. 📸 雜誌感全幅飯店主圖 ＋ 浮動玻璃徽章（Day X ~ Day Y / 共住幾晚 / 入住狀態 / 點圖看相簿）
- *   2. 🕒 精品 Check-in / Check-out 時間軸 ＋ 房型 ＋ 訂房代號一鍵複製 ＋ 訂單連結膠囊
- *   3. 🟦 設施「一行 4 格小正方形」磚塊設計（手機寬度精準 4 格對齊，未勾選自動隱藏省空間）
- *   4. 📝 通用化精簡排版（移除特定國家字樣與司機卡；有備註才呈現，無備註自動隱藏縮小高度）
+ *   2. 🕒 精品 Check-in / Check-out 時間軸
+ *   3. 🟦 重點資訊「一行 4 格小正方形」：訂房代號（整合訂單連結）、房型、早餐、停車（手機精準 4 格）
+ *   4. 📝 通用化精簡排版（有填才呈現，無備註或空白區塊自動隱藏縮小卡片高度）
  *   5. 🏷️ 多飯店快速篩選跳轉膠囊（長天數換飯店一鍵定位）
  *   6. ⚡ Vue post-flush 零閃爍同步渲染 ＋ 預覽隱藏原始卡片與底部重複憑證列 ＋ 精品快速編輯視窗
  * ============================================================================
@@ -175,49 +175,72 @@
   }
 
   /**
-   * 讀取已勾選的飯店設施清單（相容舊版 parking 欄位）
-   * 回傳適合 4 格正方形磚塊顯示的結構：icon / title / detail / tone
+   * 彙整卡片正面的「4 格重點小正方形」資料：
+   * 依序為：🔖 訂房代號（整合訂單連結）、🛏️ 房型、☕ 早餐、🅿️ 停車
+   * （已移除 WiFi 與寄放行李；未填寫的項目自動省略以保持緊湊）
    */
-  function getActiveAmenities(hotel) {
+  function getHotelKeyTiles(hotel) {
     const am = hotel?.amenities || {};
-    const list = [];
+    const tiles = [];
+
+    // 1. 訂房代號（整合訂單連結）
+    const refStr = String(hotel?.bookingRef || '').trim();
+    const linkStr = String(hotel?.bookingLink || '').trim();
+    if (refStr || linkStr) {
+      tiles.push({
+        key: 'booking',
+        icon: '🔖',
+        title: '訂房代號',
+        sub: refStr || '開啟訂單',
+        detail: refStr,
+        link: linkStr,
+        isCode: Boolean(refStr),
+        tone: 'indigo'
+      });
+    }
+
+    // 2. 房型
+    const roomStr = String(hotel?.roomType || '').trim();
+    if (roomStr) {
+      tiles.push({
+        key: 'room',
+        icon: '🛏️',
+        title: '房型',
+        sub: roomStr,
+        detail: roomStr,
+        tone: 'purple'
+      });
+    }
+
+    // 3. 早餐
     if (am.breakfast) {
       const info = String(am.breakfastInfo || '').trim();
-      list.push({
+      tiles.push({
+        key: 'breakfast',
         icon: '☕',
-        title: info ? '早餐資訊' : '包含早餐',
+        title: info ? '早餐' : '包含早餐',
+        sub: info,
         detail: info,
         tone: 'amber'
       });
     }
+
+    // 4. 停車
     const hasPark = am.hasParking === true || am.parking === true || Boolean(am.parkingInfo && String(am.parkingInfo).trim());
     if (hasPark) {
       const rawInfo = String(am.parkingInfo || '').trim();
       const info = rawInfo === '免費停車' ? '' : rawInfo;
-      list.push({
+      tiles.push({
+        key: 'parking',
         icon: '🅿️',
-        title: info ? '停車資訊' : '免費停車',
+        title: info ? '停車' : '免費停車',
+        sub: info,
         detail: info,
         tone: 'blue'
       });
     }
-    if (am.wifi) {
-      list.push({
-        icon: '📶',
-        title: '免費 WiFi',
-        detail: '',
-        tone: 'emerald'
-      });
-    }
-    if (am.luggage) {
-      list.push({
-        icon: '🧳',
-        title: '寄放行李',
-        detail: '',
-        tone: 'indigo'
-      });
-    }
-    return list;
+
+    return tiles;
   }
 
   /**
@@ -723,75 +746,8 @@
         box-shadow: 0 2px 6px rgba(79, 70, 229, 0.08);
       }
 
-      /* 房型、訂房代號與訂單連結重點條 */
-      .shp-meta-strip {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 6px;
-      }
-      .shp-room-pill {
-        background: #faf5ff;
-        border: 1px solid #e9d5ff;
-        color: #6b21a8;
-        border-radius: 10px;
-        padding: 5px 10px;
-        font-size: 12px;
-        font-weight: 800;
-        display: inline-flex;
-        align-items: center;
-        gap: 5px;
-        max-width: 100%;
-        word-break: break-word;
-      }
-      .shp-ref-btn {
-        border: 1.5px solid #bfdbfe;
-        background: #eff6ff;
-        color: #1d4ed8;
-        border-radius: 10px;
-        padding: 5px 10px;
-        font-size: 12px;
-        font-weight: 900;
-        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-        cursor: pointer;
-        display: inline-flex;
-        align-items: center;
-        gap: 5px;
-        white-space: nowrap;
-        transition: background 0.15s ease;
-      }
-      .shp-ref-btn:hover { background: #dbeafe; }
-      .shp-ref-add-hint {
-        border: 1.5px dashed #cbd5e1;
-        background: #f8fafc;
-        color: #64748b;
-        border-radius: 10px;
-        padding: 5px 10px;
-        font-size: 11.5px;
-        font-weight: 800;
-        cursor: pointer;
-        white-space: nowrap;
-      }
-      .shp-ref-add-hint:hover { border-color: #94a3b8; color: #334155; }
-      .shp-order-link-pill {
-        text-decoration: none;
-        border: 1.5px solid #a7f3d0;
-        background: #ecfdf5;
-        color: #047857;
-        border-radius: 10px;
-        padding: 5px 10px;
-        font-size: 12px;
-        font-weight: 900;
-        display: inline-flex;
-        align-items: center;
-        gap: 4px;
-        white-space: nowrap;
-        transition: background 0.15s ease;
-      }
-      .shp-order-link-pill:hover { background: #d1fae5; }
-
       /* ====================================================================
-       * 飯店設施：一行剛好 4 格「小正方形磚塊」設計（手機寬度精準呈現）
+       * 4 格重點小正方形：訂房代號（含訂單連結）、房型、早餐、停車
        * ==================================================================== */
       .shp-amenities-block {
         display: flex;
@@ -805,22 +761,24 @@
       }
       @media (min-width: 520px) {
         .shp-amenities-grid {
-          grid-template-columns: repeat(4, 92px);
+          max-width: 440px;
           gap: 10px;
         }
       }
       .shp-am-tile {
+        position: relative;
         aspect-ratio: 1 / 1;
         border-radius: 15px;
         border: 1.5px solid;
-        padding: 6px 4px;
+        padding: 6px 5px;
         display: flex;
         flex-direction: column;
         align-items: center;
         justify-content: center;
         text-align: center;
-        gap: 4px;
+        gap: 3px;
         min-width: 0;
+        text-decoration: none;
         cursor: default;
         box-shadow: 0 3px 10px rgba(15, 23, 42, 0.04);
         transition: transform 0.15s ease, box-shadow 0.15s ease;
@@ -830,10 +788,33 @@
       }
       .shp-am-tile.shp-am-clickable:hover {
         transform: translateY(-1px);
-        box-shadow: 0 6px 14px rgba(15, 23, 42, 0.08);
+        box-shadow: 0 6px 14px rgba(15, 23, 42, 0.09);
+      }
+      .shp-tile-ext {
+        position: absolute;
+        top: 4px;
+        right: 4px;
+        width: 21px;
+        height: 21px;
+        border-radius: 999px;
+        background: #4f46e5;
+        color: #ffffff;
+        text-decoration: none;
+        font-size: 11px;
+        font-weight: 900;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        box-shadow: 0 2px 6px rgba(79, 70, 229, 0.35);
+        z-index: 2;
+        transition: transform 0.14s ease, filter 0.14s ease;
+      }
+      .shp-tile-ext:hover {
+        filter: brightness(1.12);
+        transform: scale(1.08);
       }
       .shp-am-tile-icon {
-        font-size: 21px;
+        font-size: 20px;
         line-height: 1;
         filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.06));
       }
@@ -849,17 +830,34 @@
       .shp-am-tile-sub {
         font-size: 9.5px;
         font-weight: 800;
-        line-height: 1.15;
-        opacity: 0.85;
+        line-height: 1.2;
+        opacity: 0.88;
         max-width: 100%;
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
         overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+        word-break: break-word;
+      }
+      .shp-am-tile-sub.shp-mono {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        word-break: break-all;
       }
       @media (min-width: 520px) {
-        .shp-am-tile-icon { font-size: 24px; }
+        .shp-am-tile { padding: 8px 6px; gap: 4px; }
+        .shp-am-tile-icon { font-size: 23px; }
         .shp-am-tile-title { font-size: 12px; }
-        .shp-am-tile-sub { font-size: 10px; }
+        .shp-am-tile-sub { font-size: 10.5px; }
+      }
+      .shp-am-indigo {
+        background: linear-gradient(180deg, #eef2ff 0%, #e0e7ff 100%);
+        border-color: #c7d2fe;
+        color: #3730a3;
+      }
+      .shp-am-purple {
+        background: linear-gradient(180deg, #faf5ff 0%, #f3e8ff 100%);
+        border-color: #e9d5ff;
+        color: #6b21a8;
       }
       .shp-am-amber {
         background: linear-gradient(180deg, #fffbeb 0%, #fef3c7 100%);
@@ -871,18 +869,8 @@
         border-color: #bfdbfe;
         color: #1e40af;
       }
-      .shp-am-emerald {
-        background: linear-gradient(180deg, #ecfdf5 0%, #d1fae5 100%);
-        border-color: #a7f3d0;
-        color: #065f46;
-      }
-      .shp-am-indigo {
-        background: linear-gradient(180deg, #eef2ff 0%, #e0e7ff 100%);
-        border-color: #c7d2fe;
-        color: #3730a3;
-      }
 
-      /* 設施補充說明條（僅在早餐時間 / 停車費用有額外填寫文字時出現） */
+      /* 重點補充說明條（僅在房型／早餐／停車有較長文字或需顯示完整資訊時呈現） */
       .shp-am-notes {
         display: flex;
         flex-direction: column;
@@ -1440,7 +1428,7 @@
     const stay = splitStayRange(hotel.dateRange);
     const statusBadge = getStayStatusBadge(hotel.dateRange);
     const starNum = Math.min(5, Math.max(1, Number(hotel.stars) || 5));
-    const amenities = getActiveAmenities(hotel);
+    const keyTiles = getHotelKeyTiles(hotel);
     const mapsUrl = buildHotelMapsUrl(hotel, vm.tripData?.destination);
     const hotelKey = hotel.id || `h_${idx}`;
 
@@ -1474,55 +1462,64 @@
           </button>`
         : '');
 
-    // 房型、訂房代號與訂單連結重點條（皆空則隱藏以節省高度）
-    const refStr = String(hotel.bookingRef || '').trim();
-    const metaItems = [];
-    if (hotel.roomType) {
-      metaItems.push(`<span class="shp-room-pill"><span>🛏️</span><span>${esc(hotel.roomType)}</span></span>`);
-    }
-    if (refStr) {
-      metaItems.push(`
-        <button type="button" class="shp-ref-btn" data-act="copy" data-text="${esc(refStr)}" data-label="訂房代號 ${esc(refStr)}" title="點擊複製訂房代號">
-          <span>🔖 ${esc(refStr)}</span><span style="font-size:10px;">📋</span>
-        </button>
-      `);
-    } else if (vm.isEditor) {
-      metaItems.push(`
-        <button type="button" class="shp-ref-add-hint" data-act="open-edit" data-idx="${idx}">
-          ＋ 補填訂房代號
-        </button>
-      `);
-    }
-    if (hotel.bookingLink) {
-      metaItems.push(`
-        <a href="${esc(hotel.bookingLink)}" target="_blank" rel="noopener noreferrer" class="shp-order-link-pill">
-          <span>🔗</span><span>訂單連結</span><span style="font-size:10px;">↗</span>
-        </a>
-      `);
-    }
-    const metaStripHtml = metaItems.length > 0
-      ? `<div class="shp-meta-strip">${metaItems.join('')}</div>`
-      : '';
+    // 一行 4 格重點小正方形：訂房代號（整合訂單連結）、房型、早餐、停車
+    let keyTilesHtml = '';
+    if (keyTiles.length > 0) {
+      const tileItemsHtml = keyTiles.map(t => {
+        // 訂房代號格（整合訂單連結）
+        if (t.key === 'booking') {
+          if (t.detail) {
+            const extLinkHtml = t.link
+              ? `<a href="${esc(t.link)}" target="_blank" rel="noopener noreferrer" class="shp-tile-ext" data-stop-tile="1" title="開啟訂房訂單連結">↗</a>`
+              : '';
+            return `
+              <div class="shp-am-tile shp-am-${t.tone} shp-am-clickable"
+                   data-act="copy" data-text="${esc(t.detail)}" data-label="訂房代號 ${esc(t.detail)}"
+                   title="點擊複製訂房代號${t.link ? '（右上角 ↗ 開啟訂單）' : ''}">
+                ${extLinkHtml}
+                <span class="shp-am-tile-icon">${t.icon}</span>
+                <span class="shp-am-tile-title">${esc(t.title)}</span>
+                <span class="shp-am-tile-sub shp-mono">${esc(t.sub)}</span>
+              </div>
+            `;
+          }
+          return `
+            <a href="${esc(t.link)}" target="_blank" rel="noopener noreferrer"
+               class="shp-am-tile shp-am-${t.tone} shp-am-clickable" title="開啟訂房訂單連結">
+              <span class="shp-tile-ext" aria-hidden="true">↗</span>
+              <span class="shp-am-tile-icon">${t.icon}</span>
+              <span class="shp-am-tile-title">${esc(t.title)}</span>
+              <span class="shp-am-tile-sub">開啟訂單</span>
+            </a>
+          `;
+        }
 
-    // 設施：一行 4 格小正方形磚塊（未勾選任何設施則整塊隱藏以縮小卡片高度）
-    let amenitiesHtml = '';
-    if (amenities.length > 0) {
-      const detailNotes = amenities.filter(a => a.detail);
-      amenitiesHtml = `
+        // 房型、早餐、停車格
+        const hasDetail = Boolean(t.detail);
+        const tipText = hasDetail ? `${t.icon} ${t.title}：${t.detail}` : '';
+        return `
+          <div class="shp-am-tile shp-am-${t.tone} ${hasDetail ? 'shp-am-clickable' : ''}"
+               ${hasDetail ? `data-act="toast-tip" data-tip="${esc(tipText)}" title="${esc(tipText)}"` : ''}>
+            <span class="shp-am-tile-icon">${t.icon}</span>
+            <span class="shp-am-tile-title">${esc(t.title)}</span>
+            ${t.sub ? `<span class="shp-am-tile-sub">${esc(t.sub)}</span>` : ''}
+          </div>
+        `;
+      }).join('');
+
+      // 僅在文字較長可能被小方塊截斷時，於下方補上清爽的完整補充列
+      const detailNotes = keyTiles.filter(t => {
+        if (!t.detail) return false;
+        if (t.key === 'breakfast' || t.key === 'parking') return true;
+        if (t.key === 'room') return t.detail.length > 8;
+        if (t.key === 'booking') return t.detail.length > 12;
+        return false;
+      });
+
+      keyTilesHtml = `
         <div class="shp-amenities-block">
           <div class="shp-amenities-grid">
-            ${amenities.map(a => {
-              const hasDetail = Boolean(a.detail);
-              const tipText = hasDetail ? `${a.icon} ${a.title}：${a.detail}` : '';
-              return `
-                <div class="shp-am-tile shp-am-${a.tone} ${hasDetail ? 'shp-am-clickable' : ''}"
-                     ${hasDetail ? `data-act="toast-tip" data-tip="${esc(tipText)}" title="${esc(tipText)}"` : ''}>
-                  <span class="shp-am-tile-icon">${a.icon}</span>
-                  <span class="shp-am-tile-title">${esc(a.title)}</span>
-                  ${hasDetail ? `<span class="shp-am-tile-sub">${esc(a.detail)}</span>` : ''}
-                </div>
-              `;
-            }).join('')}
+            ${tileItemsHtml}
           </div>
           ${detailNotes.length > 0 ? `
             <div class="shp-am-notes">
@@ -1672,8 +1669,7 @@
             </div>
           </div>
 
-          ${metaStripHtml}
-          ${amenitiesHtml}
+          ${keyTilesHtml}
           ${contactHtml}
           ${memoHtml}
           ${actionsHtml}
@@ -1900,7 +1896,11 @@
                 <input type="text" class="shp-input" data-bind="roomType" value="${esc(h.roomType || '')}" placeholder="例：豪華雙床房（禁菸）" />
               </div>
               <div class="shp-field">
-                <label>🔗 飯店官網連結（選填）</label>
+                <label>🔗 訂房網訂單網址（會整合在「訂房代號」方塊內，選填）</label>
+                <input type="text" class="shp-input" data-bind="bookingLink" value="${esc(h.bookingLink || '')}" placeholder="Agoda / Booking 訂單網址..." />
+              </div>
+              <div class="shp-field">
+                <label>🌐 飯店官網連結（選填）</label>
                 <input type="text" class="shp-input" data-bind="nameLink" value="${esc(h.nameLink || '')}" placeholder="https://..." />
               </div>
             </div>
@@ -1941,15 +1941,11 @@
                   <input type="text" class="shp-input" data-bind="addressLink" value="${esc(h.addressLink || '')}" placeholder="空白將自動用地址導航" />
                 </div>
               </div>
-              <div class="shp-field">
-                <label>🧾 訂房網訂單網址（選填）</label>
-                <input type="text" class="shp-input" data-bind="bookingLink" value="${esc(h.bookingLink || '')}" placeholder="Agoda / Booking 訂單網址..." />
-              </div>
             </div>
 
             <!-- 設施與服務 -->
             <div class="shp-form-box">
-              <div class="shp-form-sec-title">✨ 設施與服務</div>
+              <div class="shp-form-sec-title">✨ 早餐與停車資訊</div>
               <div class="shp-am-edit-grid">
                 <div class="shp-am-edit-item">
                   <label class="shp-am-check">
@@ -1964,18 +1960,6 @@
                     <span>🅿️ 停車資訊</span>
                   </label>
                   <input type="text" class="shp-input" data-bind-am="parkingInfo" value="${esc(am.parkingInfo || '')}" placeholder="備註 (空白為免費停車)" style="padding:5px 8px;font-size:12px;" />
-                </div>
-                <div class="shp-am-edit-item">
-                  <label class="shp-am-check">
-                    <input type="checkbox" data-bind-am="wifi" ${am.wifi ? 'checked' : ''} />
-                    <span>📶 免費 WiFi</span>
-                  </label>
-                </div>
-                <div class="shp-am-edit-item">
-                  <label class="shp-am-check">
-                    <input type="checkbox" data-bind-am="luggage" ${am.luggage ? 'checked' : ''} />
-                    <span>🧳 寄放行李</span>
-                  </label>
                 </div>
               </div>
             </div>
@@ -2099,6 +2083,11 @@
     // 點擊背景關閉彈窗
     if (e.target && e.target.getAttribute && e.target.getAttribute('data-act') === 'close-backdrop') {
       closeAllModals();
+      return;
+    }
+
+    // 防止點擊訂房代號右上角「↗ 開啟訂單連結」時誤觸父層複製動作
+    if (e.target && e.target.closest && e.target.closest('[data-stop-tile]')) {
       return;
     }
 
