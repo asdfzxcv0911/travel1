@@ -2,14 +2,14 @@
  * ============================================================================
  * 智慧旅遊計畫 - 主畫面【行程】緊湊排版 ＆ 全新快編體驗獨立外掛 (itinerary-plugin.js)
  * 架構：IIFE + Vue 3 Instance Safe Hooking + Non-Invasive Isolated DOM
- * 特點：完全不修改 index.html 與其他外掛，資料 100% 雙向同步雲端 Firebase 與 Undo/Redo
- * 內含 6 大核心升級：
- *   1. 🗂️ 三合一緊湊日頭卡：將 Day 標題、住宿/票券膠囊（可點擊跳頁）與本日摘要濃縮成一張精緻卡片
- *   2. 📍 精實時間軸卡片：序號整合至縮圖角落、減少上下空洞留白，手機第一屏多看 1~2 站行程
- *   3. ✏️ 景點快編視窗：取代雜亂輸入框與 12 格齒輪選單（分類圖示快選、停留時間膠囊、票價/相簿/5向對焦一頁搞定）
- *   4. 🚆 交通與時間快編小卡：編輯時點擊交通膠囊即開大圖示快選＋分鐘微調＋步驟指引，儲存自動順延全天時間
- *   5. 🎫 預覽日系轉乘票卡 ＋ 🔗 購物跨頁連動：預覽點交通開精美轉乘票卡；站點自動亮出「🛍️ 本站必買 (N)」
- *   6. ⚡ Vue post-flush 零閃爍同步渲染 ＋ 預覽與親友分享連結徹底隱藏原始版面切換
+ * 內含 7 大核心升級：
+ *   1. 📐 上半部緊湊排版（方案 A）：將「幾大幾小」與「緊急」移至頂部右側、收緊主分頁與 Day 列間距
+ *   2. 🗂️ 三合一緊湊日頭卡：將 Day 標題、住宿/票券膠囊（可點擊跳頁）與本日摘要濃縮成一張精緻卡片
+ *   3. 📍 精實時間軸卡片：序號整合至縮圖角落、減少上下空洞留白，手機第一屏多看 1~2 站行程
+ *   4. ✏️ 景點快編視窗：取代雜亂輸入框與 12 格齒輪選單（分類圖示快選、停留時間膠囊、票價/相簿/5向對焦一頁搞定）
+ *   5. 🚆 交通與時間快編小卡：編輯時點擊交通膠囊即開大圖示快選＋分鐘微調＋步驟指引，儲存自動順延全天時間
+ *   6. 🎫 預覽日系轉乘票卡（螢幕正中央呈現） ＋ 🔗 購物跨頁連動：站點自動亮出「🛍️ 本站必買 (N)」
+ *   7. ⚡ Vue post-flush 零閃爍同步渲染 ＋ 預覽與親友分享連結徹底隱藏原始版面切換
  * ============================================================================
  */
 (() => {
@@ -117,10 +117,12 @@
     uploadingImg: false,
     microQueued: false,
     lastStageHtml: '',
+    lastHeaderHtml: '',
     toastTimer: null,
     bodyPrevOverflow: '',
     htmlPrevOverflow: '',
-    nativeViewEl: null
+    nativeViewEl: null,
+    nativeHeaderEl: null
   };
 
   let overlayRootEl = null;
@@ -269,11 +271,245 @@
         display: none !important;
       }
 
+      /* 方案 A：收緊主內容區頂部留白（僅於 TRIP 行程頁生效，不影響大廳） */
+      body.sip-compact-trip #app .max-w-5xl.pb-12 {
+        padding-top: 8px !important;
+      }
+      @media (min-width: 768px) {
+        body.sip-compact-trip #app .max-w-5xl.pb-12 {
+          padding-top: 12px !important;
+        }
+      }
+
+      #sip-compact-header, #sip-compact-header *,
       #sip-inline-stage, #sip-inline-stage *,
       #sip-overlay-root, #sip-overlay-root * {
         box-sizing: border-box;
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang TC", "Microsoft JhengHei", sans-serif;
         -webkit-tap-highlight-color: transparent;
+      }
+
+      /* ====================================================================
+       * 📐 上半部「方案 A」緊湊 Header（幾大幾小與緊急移至第 1 列右側）
+       * ==================================================================== */
+      #sip-compact-header {
+        position: relative;
+        z-index: 10;
+        width: 100%;
+      }
+      .sip-hdr-wrap {
+        max-width: 64rem;
+        margin: 0 auto;
+        padding: 7px 12px 0;
+      }
+      @media (min-width: 640px) {
+        .sip-hdr-wrap { padding: 9px 24px 0; }
+      }
+      @media (min-width: 1024px) {
+        .sip-hdr-wrap { padding: 10px 32px 0; }
+      }
+      .sip-hdr-row1 {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        flex-wrap: nowrap;
+      }
+      .sip-hdr-left {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+        flex: 1;
+      }
+      .sip-hdr-dest {
+        font-size: 12px;
+        font-weight: 800;
+        color: #475569;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      @media (min-width: 640px) {
+        .sip-hdr-dest { font-size: 13.5px; }
+      }
+      .sip-hdr-weather {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        background: #f0f9ff;
+        color: #0369a1;
+        border: 1px solid #bae6fd;
+        border-radius: 999px;
+        padding: 2px 8px;
+        font-size: 11px;
+        font-weight: 900;
+        cursor: pointer;
+        white-space: nowrap;
+        flex-shrink: 0;
+        box-shadow: 0 1px 3px rgba(2, 132, 199, 0.08);
+        transition: background 0.14s ease;
+      }
+      .sip-hdr-weather:hover { background: #e0f2fe; }
+      .sip-hdr-weather.sip-loading {
+        background: #f8fafc;
+        color: #94a3b8;
+        border-color: #e2e8f0;
+        cursor: default;
+      }
+      .sip-hdr-right {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        flex-shrink: 0;
+      }
+      .sip-hdr-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        padding: 2px 8px;
+        border-radius: 999px;
+        border: 1px solid;
+        font-size: 11px;
+        font-weight: 900;
+        cursor: pointer;
+        white-space: nowrap;
+        box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
+        transition: filter 0.14s ease;
+      }
+      .sip-hdr-chip:hover { filter: brightness(0.95); }
+      .sip-hdr-comp {
+        background: #fdf2f8;
+        border-color: #fbcfe8;
+        color: #be185d;
+      }
+      .sip-hdr-sos {
+        background: #fff1f2;
+        border-color: #fecdd3;
+        color: #be123c;
+      }
+      .sip-hdr-desk { display: none; }
+      @media (min-width: 640px) {
+        .sip-hdr-desk { display: inline; }
+      }
+
+      .sip-hdr-title {
+        margin: 3px 0 0;
+        font-size: 19px;
+        font-weight: 900;
+        color: #0f172a;
+        line-height: 1.2;
+        letter-spacing: -0.2px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      @media (min-width: 768px) {
+        .sip-hdr-title { font-size: 26px; margin-top: 4px; }
+      }
+      .sip-hdr-sub {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: 3px;
+        font-size: 11.5px;
+        font-weight: 700;
+        color: #64748b;
+      }
+      @media (min-width: 768px) {
+        .sip-hdr-sub { font-size: 13px; }
+      }
+      .sip-hdr-cd {
+        display: inline-flex;
+        align-items: center;
+        padding: 1px 7px;
+        border-radius: 999px;
+        font-size: 10.5px;
+        font-weight: 900;
+        border: 1px solid;
+        white-space: nowrap;
+      }
+      .sip-cd-soon { background: #fffbeb; color: #b45309; border-color: #fde68a; }
+      .sip-cd-live { background: #ecfdf5; color: #047857; border-color: #a7f3d0; }
+      .sip-cd-done { background: #f1f5f9; color: #475569; border-color: #e2e8f0; }
+
+      /* 主分頁列（行程 / 航班 / 交通 / 住宿 / 行李 / 購物 / 花費 / 會話） */
+      .sip-hdr-tabs {
+        display: flex;
+        align-items: center;
+        gap: 16px;
+        margin-top: 6px;
+        overflow-x: auto;
+        touch-action: pan-x pan-y;
+      }
+      @media (min-width: 768px) {
+        .sip-hdr-tabs { gap: 24px; margin-top: 8px; }
+      }
+      .sip-hdr-tab {
+        border: none;
+        background: transparent;
+        padding: 2px 2px 6px;
+        font-size: 13.5px;
+        font-weight: 900;
+        color: #64748b;
+        border-bottom: 3px solid transparent;
+        cursor: pointer;
+        white-space: nowrap;
+        flex-shrink: 0;
+        transition: color 0.14s ease, border-color 0.14s ease;
+      }
+      @media (min-width: 768px) {
+        .sip-hdr-tab { font-size: 15px; padding-bottom: 7px; }
+      }
+      .sip-hdr-tab:hover { color: #334155; }
+      .sip-hdr-tab.sip-active {
+        color: var(--theme-color, #e91e63);
+        border-bottom-color: var(--theme-color, #e91e63);
+      }
+
+      /* 總行程 / Day 1 / Day 2 精實切換條 */
+      .sip-hdr-days-bar {
+        background: rgba(248, 250, 252, 0.9);
+        border-top: 1px solid #f1f5f9;
+        width: 100%;
+      }
+      .sip-hdr-days-inner {
+        max-width: 64rem;
+        margin: 0 auto;
+        padding: 6px 12px;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        overflow-x: auto;
+        touch-action: pan-x pan-y;
+      }
+      @media (min-width: 640px) {
+        .sip-hdr-days-inner { padding: 6px 24px; }
+      }
+      @media (min-width: 1024px) {
+        .sip-hdr-days-inner { padding: 7px 32px; }
+      }
+      .sip-hdr-day-pill {
+        border: 1px solid #e2e8f0;
+        background: #ffffff;
+        color: #475569;
+        border-radius: 999px;
+        padding: 3px 10px;
+        font-size: 11.5px;
+        font-weight: 900;
+        cursor: pointer;
+        white-space: nowrap;
+        flex-shrink: 0;
+        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+        transition: all 0.14s ease;
+      }
+      .sip-hdr-day-pill:hover { background: #f1f5f9; }
+      .sip-hdr-day-pill.sip-active {
+        background: var(--theme-color, #e91e63);
+        border-color: var(--theme-color, #e91e63);
+        color: #ffffff;
+        box-shadow: 0 2px 6px rgba(15, 23, 42, 0.15);
       }
 
       .sip-tnum { font-variant-numeric: tabular-nums; }
@@ -987,7 +1223,7 @@
 
       /* ====================================================================
        * 彈窗樣式：景點快編 / 交通快編 / 日系轉乘票卡 / 備案編輯 / 整天對調
-       * z-index: 730（低於原生大圖放大鏡 z-[800]）
+       * z-index: 730（低於原生大圖放大鏡 z-[800]），全裝置穩穩垂直置中
        * ==================================================================== */
       .sip-backdrop {
         position: fixed;
@@ -997,17 +1233,14 @@
         backdrop-filter: blur(5px);
         -webkit-backdrop-filter: blur(5px);
         display: flex;
-        align-items: flex-end;
+        align-items: center;
         justify-content: center;
-        padding: 8px;
+        padding: 12px;
         overscroll-behavior: contain;
         touch-action: none;
       }
-      @media (min-width: 640px) {
-        .sip-backdrop { align-items: center; padding: 14px; }
-      }
       @keyframes sipSheetPop {
-        from { opacity: 0; transform: translateY(16px) scale(0.97); }
+        from { opacity: 0; transform: translateY(8px) scale(0.95); }
         to { opacity: 1; transform: translateY(0) scale(1); }
       }
       .sip-modal {
@@ -1382,7 +1615,7 @@
       }
 
       @media print {
-        #sip-inline-stage, #sip-overlay-root { display: none !important; }
+        #sip-compact-header, #sip-inline-stage, #sip-overlay-root { display: none !important; }
       }
     `;
     document.head.appendChild(style);
@@ -1496,6 +1729,236 @@
     const stage = document.getElementById('sip-inline-stage');
     if (stage) stage.remove();
     state.lastStageHtml = '';
+  }
+
+  // ==========================================================================
+  // 5B. 上半部「方案 A」緊湊 Header 渲染引擎（全分頁生效，不破壞原版 Vue 節點）
+  // ==========================================================================
+  function findNativeHeaderInner() {
+    if (state.nativeHeaderEl && state.nativeHeaderEl.isConnected) {
+      return state.nativeHeaderEl;
+    }
+    const appEl = document.getElementById('app');
+    if (!appEl) return null;
+    const sticky = appEl.querySelector('.sticky.top-0');
+    if (!sticky) return null;
+    const candidates = sticky.querySelectorAll('.max-w-5xl');
+    for (const box of candidates) {
+      if (!box.closest('#sip-compact-header') && box.querySelector('h1')) {
+        return box;
+      }
+    }
+    return null;
+  }
+
+  function ensureCompactHeader(nativeHeaderEl) {
+    let hdr = document.getElementById('sip-compact-header');
+    if (!hdr) {
+      hdr = document.createElement('div');
+      hdr.id = 'sip-compact-header';
+      hdr.addEventListener('click', handleHeaderClick);
+      state.lastHeaderHtml = '';
+    }
+    if (nativeHeaderEl && nativeHeaderEl.parentElement && hdr.nextSibling !== nativeHeaderEl) {
+      nativeHeaderEl.parentElement.insertBefore(hdr, nativeHeaderEl);
+    }
+    return hdr;
+  }
+
+  function cleanupCompactHeader() {
+    document.body.classList.remove('sip-compact-trip');
+    if (state.nativeHeaderEl) {
+      if (state.nativeHeaderEl.isConnected) {
+        try { state.nativeHeaderEl.removeAttribute('data-sip-hidden'); } catch (e) {}
+      }
+      state.nativeHeaderEl = null;
+    }
+    const hdr = document.getElementById('sip-compact-header');
+    if (hdr) hdr.remove();
+    state.lastHeaderHtml = '';
+  }
+
+  function formatCompactDateRange(start, end) {
+    if (!start || !end) return '';
+    const s = String(start).replace(/-/g, '/');
+    const e = String(end).replace(/-/g, '/');
+    const sParts = s.split('/');
+    const eParts = e.split('/');
+    if (sParts.length === 3 && eParts.length === 3 && sParts[0] === eParts[0]) {
+      return `${s} ~ ${eParts[1]}/${eParts[2]}`;
+    }
+    return `${s} ~ ${e}`;
+  }
+
+  function handleHeaderClick(e) {
+    const vm = state.vm;
+    if (!vm) return;
+    const el = e.target && e.target.closest ? e.target.closest('[data-act]') : null;
+    if (!el) return;
+    const act = el.getAttribute('data-act');
+
+    if (act === 'hdr-weather') {
+      // 若已掛載 weather-plugin.js，由其捕獲監聽器接管；否則開啟原版天氣視窗
+      if (!window.__SMART_WEATHER_PLUGIN_LOADED__) {
+        vm.showWeatherModal = true;
+      }
+    } else if (act === 'hdr-companion') {
+      vm.showCompanionModal = true;
+    } else if (act === 'hdr-emergency') {
+      vm.showEmergencyModal = true;
+    } else if (act === 'hdr-tab') {
+      const tab = el.getAttribute('data-tab');
+      if (tab) {
+        if (typeof vm.switchTab === 'function') vm.switchTab(tab);
+        else vm.currentView = tab;
+      }
+    } else if (act === 'hdr-day') {
+      const val = el.getAttribute('data-day');
+      vm.activeDayTab = val === 'overview' ? 'overview' : Number(val);
+    }
+  }
+
+  function renderCompactHeaderNow(retryCount = 0) {
+    const vm = state.vm;
+    if (!vm || vm.appState !== 'TRIP') {
+      cleanupCompactHeader();
+      return;
+    }
+
+    const nativeHeaderEl = findNativeHeaderInner();
+    if (!nativeHeaderEl) {
+      if (retryCount < 12) {
+        requestAnimationFrame(() => renderCompactHeaderNow(retryCount + 1));
+      }
+      return;
+    }
+    state.nativeHeaderEl = nativeHeaderEl;
+
+    // 編輯者暫時切換檢視原始行程版面時，一併還原原生上半部
+    if (vm.isEditor && !state.proMode && vm.currentView === '行程') {
+      document.body.classList.remove('sip-compact-trip');
+      nativeHeaderEl.removeAttribute('data-sip-hidden');
+      const oldHdr = document.getElementById('sip-compact-header');
+      if (oldHdr) oldHdr.remove();
+      state.lastHeaderHtml = '';
+      return;
+    }
+
+    document.body.classList.add('sip-compact-trip');
+    nativeHeaderEl.setAttribute('data-sip-hidden', '1');
+    const hdr = ensureCompactHeader(nativeHeaderEl);
+
+    const td = vm.tripData || {};
+    const mods = td.modules || {};
+    const dest = String(td.destination || '').trim();
+    const daysCount = Array.isArray(td.itinerary) ? td.itinerary.length : 0;
+    const dateRangeStr = formatCompactDateRange(td.startDate, td.endDate);
+
+    // 天氣小膠囊（保留 title="點擊查看一周天氣" 與 weather-plugin.js 無縫連動）
+    let weatherHtml = '';
+    if (vm.currentWeather) {
+      weatherHtml = `
+        <button type="button" class="sip-hdr-weather" data-act="hdr-weather" title="點擊查看一周天氣">
+          <span>${esc(vm.currentWeather.icon)}</span>
+          <span class="sip-tnum">${esc(vm.currentWeather.temp)}°C</span>
+        </button>
+      `;
+    } else if (vm.weatherLoading) {
+      weatherHtml = `<span class="sip-hdr-weather sip-loading">🌤️ 讀取中...</span>`;
+    } else if (window.__SMART_WEATHER_PLUGIN_LOADED__) {
+      weatherHtml = `
+        <button type="button" class="sip-hdr-weather" data-act="hdr-weather" title="點擊查看一周天氣">
+          <span>🌤️</span><span>天氣</span>
+        </button>
+      `;
+    }
+
+    // 方案 A：將「👥 幾大幾小」與「🛂 緊急」移至第 1 列右側
+    const showComp = mods.companions !== false && (Boolean(vm.companionSummaryText) || Boolean(vm.isEditor));
+    const showSos = mods.emergency !== false;
+    const compLabel = vm.companionSummaryText || (vm.isEditor ? '成員 +' : '');
+
+    const rightChipsHtml = (showComp || showSos)
+      ? `
+        <div class="sip-hdr-right">
+          ${showComp ? `
+            <button type="button" class="sip-hdr-chip sip-hdr-comp" data-act="hdr-companion" title="查看或設定旅遊成員">
+              <span>👥</span><span>${esc(compLabel)}</span>
+            </button>
+          ` : ''}
+          ${showSos ? `
+            <button type="button" class="sip-hdr-chip sip-hdr-sos" data-act="hdr-emergency" title="入境卡小抄與緊急聯絡資訊">
+              <span>🛂</span><span><span class="sip-hdr-desk">入境 / </span>緊急</span>
+            </button>
+          ` : ''}
+        </div>
+      `
+      : '';
+
+    // 倒數徽章（精簡字數，確保手機與日期單行並排不擠壓）
+    let cdHtml = '';
+    if (vm.tripCountdownBadge && vm.tripCountdownBadge.text) {
+      const rawCd = String(vm.tripCountdownBadge.text);
+      const compactCd = rawCd.replace(/距離出發還有\s*(\d+)\s*天/, '倒數 $1 天');
+      const clsStr = String(vm.tripCountdownBadge.class || '');
+      const cdTone = clsStr.includes('emerald') ? 'sip-cd-live' : (clsStr.includes('amber') ? 'sip-cd-soon' : 'sip-cd-done');
+      cdHtml = `<span class="sip-hdr-cd ${cdTone} sip-tnum">${esc(compactCd)}</span>`;
+    }
+
+    // 主分頁列
+    const tabs = Array.isArray(vm.visibleTabs) ? vm.visibleTabs : [];
+    const tabsHtml = tabs.map(tab => `
+      <button type="button" class="sip-hdr-tab ${vm.currentView === tab ? 'sip-active' : ''}" data-act="hdr-tab" data-tab="${esc(tab)}">
+        ${esc(tab)}
+      </button>
+    `).join('');
+
+    // 總行程 / Day 1 / Day 2 切換列（僅於行程分頁顯示）
+    const dayBarHtml = vm.currentView === '行程'
+      ? `
+        <div class="sip-hdr-days-bar">
+          <div id="sip-hdr-days-scroll" class="sip-hdr-days-inner sip-no-scroll">
+            <button type="button" class="sip-hdr-day-pill ${vm.activeDayTab === 'overview' ? 'sip-active' : ''}" data-act="hdr-day" data-day="overview">📋 總行程</button>
+            ${(td.itinerary || []).map((_, idx) => `
+              <button type="button" class="sip-hdr-day-pill ${vm.activeDayTab === idx ? 'sip-active' : ''}" data-act="hdr-day" data-day="${idx}">Day ${idx + 1}</button>
+            `).join('')}
+          </div>
+        </div>
+      `
+      : '';
+
+    const html = `
+      <div class="sip-hdr-wrap">
+        <div class="sip-hdr-row1">
+          <div class="sip-hdr-left">
+            <span class="sip-hdr-dest" title="${esc(dest)}">📍 ${esc(dest || '未設定目的地')}</span>
+            ${weatherHtml}
+          </div>
+          ${rightChipsHtml}
+        </div>
+        <h1 class="sip-hdr-title">${esc(td.tripName || '未命名行程')}</h1>
+        <div class="sip-hdr-sub sip-tnum">
+          ${dateRangeStr ? `<span>📅 ${esc(dateRangeStr)} (${daysCount}天)</span>` : ''}
+          ${cdHtml}
+        </div>
+        <div id="sip-hdr-tabs-scroll" class="sip-hdr-tabs sip-no-scroll">${tabsHtml}</div>
+      </div>
+      ${dayBarHtml}
+    `;
+
+    if (state.lastHeaderHtml === html) return;
+
+    // 保留主分頁與 Day 列的橫向捲動位置，點選後面天數不會跳回最左側
+    const prevTabsLeft = document.getElementById('sip-hdr-tabs-scroll')?.scrollLeft || 0;
+    const prevDaysLeft = document.getElementById('sip-hdr-days-scroll')?.scrollLeft || 0;
+
+    state.lastHeaderHtml = html;
+    hdr.innerHTML = html;
+
+    const newTabsEl = document.getElementById('sip-hdr-tabs-scroll');
+    const newDaysEl = document.getElementById('sip-hdr-days-scroll');
+    if (newTabsEl) newTabsEl.scrollLeft = prevTabsLeft;
+    if (newDaysEl) newDaysEl.scrollLeft = prevDaysLeft;
   }
 
   // ==========================================================================
@@ -1881,6 +2344,7 @@
   function scheduleRender(immediate = false) {
     if (immediate) {
       state.microQueued = false;
+      renderCompactHeaderNow(0);
       renderItineraryStageNow(0);
       return;
     }
@@ -1888,6 +2352,7 @@
     state.microQueued = true;
     Promise.resolve().then(() => {
       state.microQueued = false;
+      renderCompactHeaderNow(0);
       renderItineraryStageNow(0);
     });
   }
@@ -2777,11 +3242,13 @@
     if (act === 'mode-pro') {
       state.proMode = true;
       state.settingsOpen = false;
+      renderCompactHeaderNow(0);
       renderItineraryStageNow(0);
     } else if (act === 'mode-raw') {
       if (vm.isEditor) {
         state.proMode = false;
         state.settingsOpen = false;
+        renderCompactHeaderNow(0);
         renderItineraryStageNow(0);
       }
     } else if (act === 'toggle-settings') {
@@ -3044,10 +3511,21 @@
       vm.$watch(() => vm.tripData?.transports, () => scheduleRender(false), { deep: true, flush: 'post' });
       vm.$watch(() => vm.tripData?.shoppingList, () => scheduleRender(false), { deep: true, flush: 'post' });
       vm.$watch(() => vm.tripData?.themeColor, () => scheduleRender(false), { flush: 'post' });
+      vm.$watch(() => vm.tripData?.tripName, () => scheduleRender(false), { flush: 'post' });
+      vm.$watch(() => vm.tripData?.destination, () => scheduleRender(false), { flush: 'post' });
+      vm.$watch(() => vm.tripData?.startDate, () => scheduleRender(false), { flush: 'post' });
+      vm.$watch(() => vm.tripData?.endDate, () => scheduleRender(false), { flush: 'post' });
+      vm.$watch(() => vm.tripData?.modules, () => scheduleRender(false), { deep: true, flush: 'post' });
+      vm.$watch(() => vm.visibleTabs, () => scheduleRender(false), { deep: true, flush: 'post' });
+      vm.$watch(() => vm.currentWeather, () => scheduleRender(false), { deep: true, flush: 'post' });
+      vm.$watch(() => vm.weatherLoading, () => scheduleRender(false), { flush: 'post' });
+      vm.$watch(() => vm.companionSummaryText, () => scheduleRender(false), { flush: 'post' });
+      vm.$watch(() => vm.tripCountdownBadge, () => scheduleRender(false), { deep: true, flush: 'post' });
     } else {
       setInterval(() => {
-        if (vm.appState === 'TRIP' && vm.currentView === '行程') {
-          renderItineraryStageNow(0);
+        if (vm.appState === 'TRIP') {
+          renderCompactHeaderNow(0);
+          if (vm.currentView === '行程') renderItineraryStageNow(0);
         }
       }, 600);
     }
