@@ -947,6 +947,7 @@
         overflow-x: auto;
         padding-bottom: 2px;
         flex-shrink: 0;
+        touch-action: pan-x pan-y;
       }
       .swp-city-pill {
         border: 1px solid rgba(255, 255, 255, 0.28);
@@ -1100,6 +1101,7 @@
         gap: 7px;
         overflow-x: auto;
         padding-bottom: 2px;
+        touch-action: pan-x pan-y;
       }
       .swp-hour-cell {
         flex-shrink: 0;
@@ -1283,6 +1285,51 @@
       }
     `;
     document.head.appendChild(style);
+  }
+
+  // ==========================================================================
+  // 7. 建立獨立浮層容器（Toast 與氣象視窗，完全位於 #app 外部）
+  // ==========================================================================
+  function ensureOverlayDom() {
+    if (document.getElementById('swp-overlay-root')) return;
+    overlayRootEl = document.createElement('div');
+    overlayRootEl.id = 'swp-overlay-root';
+
+    toastEl = document.createElement('div');
+    toastEl.className = 'swp-toast';
+
+    modalHostEl = document.createElement('div');
+    modalHostEl.id = 'swp-modal-host';
+
+    overlayRootEl.appendChild(toastEl);
+    overlayRootEl.appendChild(modalHostEl);
+    document.body.appendChild(overlayRootEl);
+
+    modalHostEl.addEventListener('click', handleModalClick);
+    modalHostEl.addEventListener('input', handleModalInput);
+    modalHostEl.addEventListener('submit', handleModalSubmit);
+  }
+
+  function showToast(msg) {
+    if (!toastEl) return;
+    if (state.toastTimer) clearTimeout(state.toastTimer);
+    toastEl.textContent = msg;
+    toastEl.classList.add('swp-show');
+    state.toastTimer = setTimeout(() => {
+      toastEl.classList.remove('swp-show');
+    }, 2400);
+  }
+
+  function lockScroll() {
+    state.bodyPrevOverflow = document.body.style.overflow;
+    state.htmlPrevOverflow = document.documentElement.style.overflow;
+    document.body.style.overflow = 'hidden';
+    document.documentElement.style.overflow = 'hidden';
+  }
+
+  function unlockScroll() {
+    document.body.style.overflow = state.bodyPrevOverflow || '';
+    document.documentElement.style.overflow = state.htmlPrevOverflow || '';
   }
 
   // ==========================================================================
