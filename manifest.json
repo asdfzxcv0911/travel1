@@ -1,0 +1,16 @@
+{
+"name": "我的智慧旅遊計畫",
+"short_name": "智慧旅遊",
+"start_url": "./",
+"display": "standalone",
+"background_color": "#ffffff",
+"theme_color": "#0284c7",
+"icons": [
+{
+"src": "./app-icon.jpg?v=1",
+"sizes": "192x192 512x512",
+"type": "image/jpeg",
+"purpose": "any"
+}
+]
+}
