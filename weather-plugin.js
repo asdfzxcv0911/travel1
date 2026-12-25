@@ -3,13 +3,14 @@
  * 智慧旅遊計畫 - Apple Weather 風格旅遊氣象獨立外掛 (weather-plugin.js)
  * 架構：IIFE + Vue 3 Instance Safe Hooking + Non-Invasive Isolated DOM
  * 特點：完全不修改 index.html 與其他外掛，免 API Key（串接免費 Open-Meteo API）
- * 內含 6 大實戰升級：
+ * 內含 7 大實戰升級：
  *   1. 🎨 動態天空主視覺 ＋ 細微天氣粒子（晴光 / 多雲 / 雨絲 / 飄雪 / 星空夜晚自動切換）
  *   2. 🧥 智慧穿搭 ＆ 出門裝備提醒（依即時溫差、體感、降雨機率、紫外線與風速自動分析）
  *   3. 🕒 未來 24 小時逐時預報橫向滑動列（含逐時降雨機率 % 與溫度）
  *   4. 📅 14 天完整預報 ＋ Apple Weather 溫度彩條 ＋ 自動對齊行程 Day 1 ~ Day N（點列原地展開）
- *   5. 🏙️ 多城市快切膠囊 ＋ 全球城市搜尋新增（自動聯動 destination-plugin.js 多目的地）
- *   6. 📍 內建 80+ 台灣與各國熱門旅遊區防呆字典，解決廣域目的地抓不到天氣的痛點
+ *   5. 🏨 方案 B「隨住宿自動切換」：依每晚入住飯店城市自動抓即時與 14 天逐日拼接預報
+ *   6. 🏙️ 單一城市極簡標題 ＋ 預設城市快切列 ＋ 全球城市搜尋新增
+ *   7. 📍 內建 80+ 台灣與各國熱門旅遊區與飯店商圈防呆字典，解決廣域地名抓不到天氣的痛點
  * ============================================================================
  */
 (() => {
@@ -24,6 +25,7 @@
   // ==========================================================================
   const STORAGE_KEY = 'smarttravel_weather_extra_cities_v1';
   const CACHE_TTL_MS = 10 * 60 * 1000; // 10 分鐘氣象智慧快取
+  const AUTO_HOTEL_ID = '__auto_hotel__';
 
   const state = {
     vm: null,
@@ -31,6 +33,7 @@
     cities: [],               // [{ id, name, short, lat, lng, isDefault, isTripDest }]
     activeCityId: '',
     lastDestSynced: '',
+    hotelSchedule: null,      // { hasMultiHotelMode, dateCityMap, todayCity, firstCity, uniqueCities }
     weatherCache: new Map(),  // "lat,lng" -> { ts, data }
     loadingCityId: '',
     errorMsg: '',
@@ -51,89 +54,89 @@
   let modalHostEl = null;
 
   // ==========================================================================
-  // 2. 內建 80+ 台灣與各國熱門旅遊地區座標字典（解決廣域地名查無座標問題）
+  // 2. 內建 80+ 台灣與各國熱門旅遊地區座標字典（含常見飯店地址行政區關鍵字）
   // ==========================================================================
   const PRESET_LOCATIONS = [
     // 🇹🇼 台灣各地與熱門景點
-    { name: '台灣台北', short: '台北', lat: 25.0330, lng: 121.5654, keys: ['台北', '臺北', 'taipei', '淡水', '北投', '陽明山', '九份'] },
-    { name: '台灣新北', short: '新北', lat: 25.0120, lng: 121.4657, keys: ['新北', '板橋', '烏來', '瑞芳'] },
+    { name: '台灣台北', short: '台北', lat: 25.0330, lng: 121.5654, keys: ['台北', '臺北', 'taipei', '淡水', '北投', '陽明山', '九份', '信義區', '西門町', '大安區', '中山區', '松山區'] },
+    { name: '台灣新北', short: '新北', lat: 25.0120, lng: 121.4657, keys: ['新北', '板橋', '烏來', '瑞芳', 'new taipei'] },
     { name: '台灣基隆', short: '基隆', lat: 25.1276, lng: 121.7392, keys: ['基隆', 'keelung'] },
     { name: '台灣桃園', short: '桃園', lat: 24.9936, lng: 121.3010, keys: ['桃園', '中壢', '大溪', 'taoyuan'] },
     { name: '台灣新竹', short: '新竹', lat: 24.8138, lng: 120.9675, keys: ['新竹', 'hsinchu'] },
     { name: '台灣苗栗', short: '苗栗', lat: 24.5602, lng: 120.8214, keys: ['苗栗', '南庄', '三義', 'miaoli'] },
-    { name: '台灣台中', short: '台中', lat: 24.1477, lng: 120.6736, keys: ['台中', '臺中', 'taichung', '谷關'] },
-    { name: '台灣南投', short: '南投', lat: 23.8601, lng: 120.9163, keys: ['南投', '日月潭', '清境', '溪頭', '埔里', '合歡山', 'nantou'] },
+    { name: '台灣台中', short: '台中', lat: 24.1477, lng: 120.6736, keys: ['台中', '臺中', 'taichung', '谷關', '逢甲', '西屯'] },
+    { name: '台灣南投', short: '南投', lat: 23.8601, lng: 120.9163, keys: ['南投', '日月潭', '清境', '溪頭', '埔里', '合歡山', 'nantou', 'sun moon lake'] },
     { name: '台灣彰化', short: '彰化', lat: 24.0518, lng: 120.5161, keys: ['彰化', '鹿港', 'changhua'] },
     { name: '台灣雲林', short: '雲林', lat: 23.7092, lng: 120.4313, keys: ['雲林', 'yunlin'] },
-    { name: '台灣嘉義', short: '嘉義', lat: 23.4801, lng: 120.4491, keys: ['嘉義', '阿里山', 'chiayi'] },
+    { name: '台灣嘉義', short: '嘉義', lat: 23.4801, lng: 120.4491, keys: ['嘉義', '阿里山', 'chiayi', 'alishan'] },
     { name: '台灣台南', short: '台南', lat: 22.9999, lng: 120.2269, keys: ['台南', '臺南', '安平', 'tainan'] },
     { name: '台灣高雄', short: '高雄', lat: 22.6273, lng: 120.3014, keys: ['高雄', '旗津', '左營', 'kaohsiung'] },
     { name: '台灣屏東', short: '屏東', lat: 22.6714, lng: 120.4881, keys: ['屏東', '東港', '小琉球', 'pingtung'] },
     { name: '台灣墾丁', short: '墾丁', lat: 21.9465, lng: 120.7975, keys: ['墾丁', '恆春', 'kenting', 'hengchun'] },
-    { name: '台灣宜蘭', short: '宜蘭', lat: 24.7570, lng: 121.7530, keys: ['宜蘭', '礁溪', '羅東', '太平山', 'yilan'] },
+    { name: '台灣宜蘭', short: '宜蘭', lat: 24.7570, lng: 121.7530, keys: ['宜蘭', '礁溪', '羅東', '太平山', 'yilan', 'jiaoxi'] },
     { name: '台灣花蓮', short: '花蓮', lat: 23.9872, lng: 121.6015, keys: ['花蓮', '花東', '太魯閣', 'hualien'] },
     { name: '台灣台東', short: '台東', lat: 22.7583, lng: 121.1444, keys: ['台東', '臺東', '池上', '知本', '綠島', '蘭嶼', 'taitung'] },
     { name: '台灣澎湖', short: '澎湖', lat: 23.5712, lng: 119.5793, keys: ['澎湖', '馬公', 'penghu'] },
     { name: '台灣金門', short: '金門', lat: 24.4367, lng: 118.3186, keys: ['金門', 'kinmen'] },
     { name: '台灣馬祖', short: '馬祖', lat: 26.1506, lng: 119.9289, keys: ['馬祖', 'matsu'] },
 
-    // 🇯🇵 日本熱門城市與溫泉區
-    { name: '日本東京', short: '東京', lat: 35.6762, lng: 139.6503, keys: ['東京', '關東', '新宿', '淺草', '澀谷', '銀座', '迪士尼', 'tokyo'] },
-    { name: '日本大阪', short: '大阪', lat: 34.6937, lng: 135.5023, keys: ['大阪', '關西', '京阪神', '環球影城', 'osaka'] },
-    { name: '日本京都', short: '京都', lat: 35.0116, lng: 135.7681, keys: ['京都', '嵐山', '宇治', 'kyoto'] },
-    { name: '日本仙台', short: '仙台', lat: 38.2682, lng: 140.8694, keys: ['仙台', '日本東北', '東北', '宮城', '松島', 'sendai'] },
-    { name: '日本銀山溫泉', short: '銀山溫泉', lat: 38.5700, lng: 140.5305, keys: ['銀山溫泉', '銀山', '尾花澤', 'ginzan'] },
-    { name: '日本山形', short: '山形', lat: 38.2554, lng: 140.3396, keys: ['山形', '藏王', 'yamagata'] },
-    { name: '日本青森', short: '青森', lat: 40.8222, lng: 140.7474, keys: ['青森', '奧入瀨', '弘前', 'aomori'] },
-    { name: '日本盛岡', short: '盛岡', lat: 39.7020, lng: 141.1545, keys: ['盛岡', '岩手', '花卷', 'morioka'] },
-    { name: '日本秋田', short: '秋田', lat: 39.7200, lng: 140.1025, keys: ['秋田', '角館', '田澤湖', 'akita'] },
-    { name: '日本福島', short: '福島', lat: 37.7608, lng: 140.4747, keys: ['福島', '會津若松', '大內宿', 'fukushima'] },
-    { name: '北海道札幌', short: '札幌', lat: 43.0618, lng: 141.3545, keys: ['札幌', '北海道', 'sapporo', 'hokkaido'] },
-    { name: '北海道函館', short: '函館', lat: 41.7687, lng: 140.7288, keys: ['函館', 'hakodate'] },
+    // 🇯🇵 日本熱門城市、溫泉區與常見飯店商圈
+    { name: '日本東京', short: '東京', lat: 35.6762, lng: 139.6503, keys: ['東京', '關東', '新宿', '淺草', '浅草', '澀谷', '渋谷', '銀座', '品川', '上野', '池袋', '秋葉原', '六本木', '台場', '千代田', '中央区', '港区', '舞濱', '舞浜', '浦安', '成田', '羽田', '迪士尼', 'tokyo', 'shinjuku', 'shibuya', 'asakusa', 'ginza', 'ueno', 'ikebukuro', 'shinagawa'] },
+    { name: '日本大阪', short: '大阪', lat: 34.6937, lng: 135.5023, keys: ['大阪', '關西', '京阪神', '難波', '梅田', '心齋橋', '心斎橋', '天王寺', '新大阪', '環球影城', 'osaka', 'namba', 'umeda', 'shinsaibashi'] },
+    { name: '日本京都', short: '京都', lat: 35.0116, lng: 135.7681, keys: ['京都', '嵐山', '宇治', '四條', '四条', '河原町', '祇園', 'kyoto'] },
+    { name: '日本仙台', short: '仙台', lat: 38.2682, lng: 140.8694, keys: ['仙台', '日本東北', '東北', '宮城', '松島', '青葉区', '宮城野区', '秋保', '作並', 'sendai', 'miyagi'] },
+    { name: '日本銀山溫泉', short: '銀山溫泉', lat: 38.5700, lng: 140.5305, keys: ['銀山溫泉', '銀山温泉', '銀山', '尾花澤', '尾花沢', 'ginzan'] },
+    { name: '日本山形', short: '山形', lat: 38.2554, lng: 140.3396, keys: ['山形', '藏王', '蔵王', '天童', '上山', 'yamagata', 'zao'] },
+    { name: '日本青森', short: '青森', lat: 40.8222, lng: 140.7474, keys: ['青森', '奧入瀨', '奥入瀬', '弘前', '八戶', '八戸', '十和田', 'aomori', 'hirosaki'] },
+    { name: '日本盛岡', short: '盛岡', lat: 39.7020, lng: 141.1545, keys: ['盛岡', '岩手', '花卷', '花巻', '一關', '一関', 'morioka', 'iwate'] },
+    { name: '日本秋田', short: '秋田', lat: 39.7200, lng: 140.1025, keys: ['秋田', '角館', '田澤湖', '田沢湖', '乳頭溫泉', '男鹿', 'akita'] },
+    { name: '日本福島', short: '福島', lat: 37.7608, lng: 140.4747, keys: ['福島', '會津若松', '会津若松', '郡山', '豬苗代', '大內宿', 'fukushima', 'aizu'] },
+    { name: '北海道札幌', short: '札幌', lat: 43.0618, lng: 141.3545, keys: ['札幌', '北海道', '薄野', 'すすきの', '大通', '定山溪', '千歲', '千歳', 'sapporo', 'hokkaido'] },
+    { name: '北海道函館', short: '函館', lat: 41.7687, lng: 140.7288, keys: ['函館', '湯之川', 'hakodate'] },
     { name: '北海道小樽', short: '小樽', lat: 43.1907, lng: 140.9947, keys: ['小樽', 'otaru'] },
-    { name: '北海道旭川', short: '旭川', lat: 43.7706, lng: 142.3650, keys: ['旭川', '富良野', '美瑛', 'asahikawa'] },
-    { name: '北海道登別', short: '登別', lat: 42.4128, lng: 141.1066, keys: ['登別', '洞爺湖', 'noboribetsu'] },
-    { name: '日本沖繩', short: '沖繩', lat: 26.2124, lng: 127.6809, keys: ['沖繩', '那霸', '石垣島', '宮古島', 'okinawa', 'naha'] },
-    { name: '日本福岡', short: '福岡', lat: 33.5902, lng: 130.4017, keys: ['福岡', '博多', '九州', 'fukuoka'] },
-    { name: '日本熊本', short: '熊本', lat: 32.8031, lng: 130.7079, keys: ['熊本', '阿蘇', 'kumamoto'] },
-    { name: '日本由布院', short: '由布院', lat: 33.2660, lng: 131.3550, keys: ['由布院', '湯布院', '別府', '大分', 'yufuin'] },
-    { name: '日本長崎', short: '長崎', lat: 32.7503, lng: 129.8777, keys: ['長崎', '豪斯登堡', 'nagasaki'] },
-    { name: '日本鹿兒島', short: '鹿兒島', lat: 31.5966, lng: 130.5571, keys: ['鹿兒島', '櫻島', '指宿', 'kagoshima'] },
-    { name: '日本名古屋', short: '名古屋', lat: 35.1815, lng: 136.9066, keys: ['名古屋', '中部', '愛知', 'nagoya'] },
-    { name: '日本橫濱', short: '橫濱', lat: 35.4437, lng: 139.6380, keys: ['橫濱', '鎌倉', '江之島', 'yokohama'] },
-    { name: '日本神戶', short: '神戶', lat: 34.6901, lng: 135.1955, keys: ['神戶', '有馬溫泉', '姬路', 'kobe'] },
+    { name: '北海道旭川', short: '旭川', lat: 43.7706, lng: 142.3650, keys: ['旭川', '富良野', '美瑛', '層雲峽', 'asahikawa', 'furano'] },
+    { name: '北海道登別', short: '登別', lat: 42.4128, lng: 141.1066, keys: ['登別', '洞爺湖', 'noboribetsu', 'toya'] },
+    { name: '日本沖繩', short: '沖繩', lat: 26.2124, lng: 127.6809, keys: ['沖繩', '沖縄', '那霸', '那覇', '國際通', '恩納', '北谷', '美國村', '名護', '石垣島', '宮古島', 'okinawa', 'naha'] },
+    { name: '日本福岡', short: '福岡', lat: 33.5902, lng: 130.4017, keys: ['福岡', '博多', '天神', '中洲', '九州', 'fukuoka', 'hakata'] },
+    { name: '日本熊本', short: '熊本', lat: 32.8031, lng: 130.7079, keys: ['熊本', '阿蘇', '黑川溫泉', 'kumamoto', 'aso'] },
+    { name: '日本由布院', short: '由布院', lat: 33.2660, lng: 131.3550, keys: ['由布院', '湯布院', '別府', '大分', 'yufuin', 'beppu'] },
+    { name: '日本長崎', short: '長崎', lat: 32.7503, lng: 129.8777, keys: ['長崎', '豪斯登堡', '佐世保', 'nagasaki'] },
+    { name: '日本鹿兒島', short: '鹿兒島', lat: 31.5966, lng: 130.5571, keys: ['鹿兒島', '鹿児島', '櫻島', '指宿', '霧島', 'kagoshima'] },
+    { name: '日本名古屋', short: '名古屋', lat: 35.1815, lng: 136.9066, keys: ['名古屋', '中部', '愛知', '栄', 'nagoya'] },
+    { name: '日本橫濱', short: '橫濱', lat: 35.4437, lng: 139.6380, keys: ['橫濱', '横浜', '鎌倉', '江之島', '神奈川', 'yokohama', 'kamakura'] },
+    { name: '日本神戶', short: '神戶', lat: 34.6901, lng: 135.1955, keys: ['神戶', '神戸', '有馬溫泉', '姬路', '兵庫', 'kobe'] },
     { name: '日本奈良', short: '奈良', lat: 34.6851, lng: 135.8048, keys: ['奈良', 'nara'] },
-    { name: '日本箱根', short: '箱根', lat: 35.2324, lng: 139.1069, keys: ['箱根', '伊豆', '熱海', 'hakone'] },
-    { name: '日本河口湖', short: '河口湖', lat: 35.5171, lng: 138.7518, keys: ['河口湖', '富士山', 'kawaguchiko'] },
-    { name: '日本輕井澤', short: '輕井澤', lat: 36.3489, lng: 138.5970, keys: ['輕井澤', '長野', 'karuizawa'] },
-    { name: '日本日光', short: '日光', lat: 36.7198, lng: 139.6982, keys: ['日光', '鬼怒川', 'nikko'] },
-    { name: '日本金澤', short: '金澤', lat: 36.5613, lng: 136.6562, keys: ['金澤', '北陸', 'kanazawa'] },
-    { name: '日本高山', short: '高山', lat: 36.1461, lng: 137.2522, keys: ['高山', '白川鄉', '合掌村', '飛驒', 'takayama'] },
+    { name: '日本箱根', short: '箱根', lat: 35.2324, lng: 139.1069, keys: ['箱根', '伊豆', '熱海', '強羅', '小田原', 'hakone', 'atami'] },
+    { name: '日本河口湖', short: '河口湖', lat: 35.5171, lng: 138.7518, keys: ['河口湖', '富士山', '富士河口湖', '山梨', 'kawaguchiko'] },
+    { name: '日本輕井澤', short: '輕井澤', lat: 36.3489, lng: 138.5970, keys: ['輕井澤', '軽井沢', '長野', '松本', '白馬', 'karuizawa', 'nagano'] },
+    { name: '日本日光', short: '日光', lat: 36.7198, lng: 139.6982, keys: ['日光', '鬼怒川', '栃木', '那須', 'nikko'] },
+    { name: '日本金澤', short: '金澤', lat: 36.5613, lng: 136.6562, keys: ['金澤', '金沢', '石川', '北陸', '加賀', 'kanazawa'] },
+    { name: '日本高山', short: '高山', lat: 36.1461, lng: 137.2522, keys: ['高山', '白川鄉', '白川郷', '合掌村', '飛驒', '下呂', '岐阜', 'takayama'] },
     { name: '日本富山', short: '富山', lat: 36.6959, lng: 137.2137, keys: ['富山', '立山黑部', '黑部立山', 'toyama'] },
-    { name: '日本廣島', short: '廣島', lat: 34.3853, lng: 132.4553, keys: ['廣島', '宮島', '尾道', 'hiroshima'] },
+    { name: '日本廣島', short: '廣島', lat: 34.3853, lng: 132.4553, keys: ['廣島', '広島', '宮島', '尾道', 'hiroshima'] },
     { name: '日本岡山', short: '岡山', lat: 34.6551, lng: 133.9195, keys: ['岡山', '倉敷', 'okayama'] },
     { name: '日本高松', short: '高松', lat: 34.3428, lng: 134.0466, keys: ['高松', '四國', '香川', '小豆島', 'takamatsu'] },
     { name: '日本松山', short: '松山', lat: 33.8392, lng: 132.7657, keys: ['松山', '道後溫泉', '愛媛', 'matsuyama'] },
 
     // 🇰🇷 韓國與 🇭🇰🇲🇴🇸🇬🇹🇭🇻🇳🇲🇾🇮🇩🇵🇭 亞洲熱門
-    { name: '韓國首爾', short: '首爾', lat: 37.5665, lng: 126.9780, keys: ['首爾', '明洞', '弘大', '江南', 'seoul'] },
-    { name: '韓國釜山', short: '釜山', lat: 35.1796, lng: 129.0756, keys: ['釜山', '海雲台', 'busan'] },
-    { name: '韓國濟州島', short: '濟州島', lat: 33.4996, lng: 126.5312, keys: ['濟州島', '濟州', 'jeju'] },
+    { name: '韓國首爾', short: '首爾', lat: 37.5665, lng: 126.9780, keys: ['首爾', '明洞', '弘大', '江南', '東大門', '梨泰院', 'seoul', 'myeongdong', 'hongdae', 'gangnam'] },
+    { name: '韓國釜山', short: '釜山', lat: 35.1796, lng: 129.0756, keys: ['釜山', '海雲台', '西面', '廣安里', 'busan', 'haeundae'] },
+    { name: '韓國濟州島', short: '濟州島', lat: 33.4996, lng: 126.5312, keys: ['濟州島', '濟州', '西歸浦', 'jeju'] },
     { name: '韓國大邱', short: '大邱', lat: 35.8714, lng: 128.6014, keys: ['大邱', 'daegu'] },
-    { name: '香港', short: '香港', lat: 22.3193, lng: 114.1694, keys: ['香港', 'hong kong'] },
-    { name: '澳門', short: '澳門', lat: 22.1987, lng: 113.5439, keys: ['澳門', 'macau'] },
+    { name: '香港', short: '香港', lat: 22.3193, lng: 114.1694, keys: ['香港', '尖沙咀', '中環', '銅鑼灣', '旺角', '九龍', 'hong kong'] },
+    { name: '澳門', short: '澳門', lat: 22.1987, lng: 113.5439, keys: ['澳門', '氹仔', '路氹', 'macau'] },
     { name: '新加坡', short: '新加坡', lat: 1.3521, lng: 103.8198, keys: ['新加坡', '聖淘沙', 'singapore'] },
     { name: '泰國曼谷', short: '曼谷', lat: 13.7563, lng: 100.5018, keys: ['曼谷', '泰國', 'bangkok'] },
     { name: '泰國清邁', short: '清邁', lat: 18.7883, lng: 98.9853, keys: ['清邁', 'chiang mai'] },
     { name: '泰國普吉島', short: '普吉島', lat: 7.8804, lng: 98.3923, keys: ['普吉島', '普吉', 'phuket'] },
     { name: '越南河內', short: '河內', lat: 21.0285, lng: 105.8542, keys: ['河內', '下龍灣', 'hanoi'] },
     { name: '越南胡志明市', short: '胡志明', lat: 10.8231, lng: 106.6297, keys: ['胡志明', '西貢', 'ho chi minh'] },
-    { name: '越南峴港', short: '峴港', lat: 16.0544, lng: 108.2022, keys: ['峴港', '會安', 'da nang'] },
+    { name: '越南峴港', short: '峴港', lat: 16.0544, lng: 108.2022, keys: ['峴港', '會安', 'da nang', 'hoi an'] },
     { name: '越南富國島', short: '富國島', lat: 10.2899, lng: 103.9840, keys: ['富國島', 'phu quoc'] },
     { name: '馬來西亞吉隆坡', short: '吉隆坡', lat: 3.1390, lng: 101.6869, keys: ['吉隆坡', '馬來西亞', 'kuala lumpur'] },
     { name: '馬來西亞檳城', short: '檳城', lat: 5.4141, lng: 100.3288, keys: ['檳城', 'penang'] },
-    { name: '馬來西亞沙巴', short: '沙巴', lat: 5.9804, lng: 116.0735, keys: ['亞庇', '沙巴', 'sabah'] },
-    { name: '印尼峇里島', short: '峇里島', lat: -8.4095, lng: 115.1889, keys: ['峇里島', '巴厘島', 'bali'] },
+    { name: '馬來西亞沙巴', short: '沙巴', lat: 5.9804, lng: 116.0735, keys: ['亞庇', '沙巴', 'sabah', 'kota kinabalu'] },
+    { name: '印尼峇里島', short: '峇里島', lat: -8.4095, lng: 115.1889, keys: ['峇里島', '巴厘島', '庫塔', '烏布', '水明漾', 'bali', 'ubud'] },
     { name: '菲律賓宿霧', short: '宿霧', lat: 10.3157, lng: 123.8854, keys: ['宿霧', 'cebu'] },
     { name: '菲律賓長灘島', short: '長灘島', lat: 11.9674, lng: 121.9248, keys: ['長灘島', 'boracay'] },
 
@@ -144,15 +147,15 @@
     { name: '紐西蘭皇后鎮', short: '皇后鎮', lat: -45.0312, lng: 168.6626, keys: ['皇后鎮', 'queenstown'] },
     { name: '英國倫敦', short: '倫敦', lat: 51.5074, lng: -0.1278, keys: ['倫敦', '英國', 'london'] },
     { name: '法國巴黎', short: '巴黎', lat: 48.8566, lng: 2.3522, keys: ['巴黎', '法國', 'paris'] },
-    { name: '義大利羅馬', short: '羅馬', lat: 41.9028, lng: 12.4964, keys: ['羅馬', '義大利', 'rome'] },
-    { name: '義大利米蘭', short: '米蘭', lat: 45.4642, lng: 9.1900, keys: ['米蘭', 'milan'] },
-    { name: '義大利威尼斯', short: '威尼斯', lat: 45.4408, lng: 12.3155, keys: ['威尼斯', 'venice'] },
-    { name: '瑞士蘇黎世', short: '蘇黎世', lat: 47.3769, lng: 8.5417, keys: ['蘇黎世', '瑞士', 'zurich'] },
-    { name: '瑞士因特拉肯', short: '因特拉肯', lat: 46.6863, lng: 7.8632, keys: ['因特拉肯', '少女峰', 'interlaken'] },
+    { name: '義大利羅馬', short: '羅馬', lat: 41.9028, lng: 12.4964, keys: ['羅馬', '義大利', 'rome', 'roma'] },
+    { name: '義大利米蘭', short: '米蘭', lat: 45.4642, lng: 9.1900, keys: ['米蘭', 'milan', 'milano'] },
+    { name: '義大利威尼斯', short: '威尼斯', lat: 45.4408, lng: 12.3155, keys: ['威尼斯', 'venice', 'venezia'] },
+    { name: '瑞士蘇黎世', short: '蘇黎世', lat: 47.3769, lng: 8.5417, keys: ['蘇黎世', '瑞士', 'zurich', 'zürich'] },
+    { name: '瑞士因特拉肯', short: '因特拉肯', lat: 46.6863, lng: 7.8632, keys: ['因特拉肯', '少女峰', '格林德瓦', 'interlaken', 'grindelwald'] },
     { name: '瑞士策馬特', short: '策馬特', lat: 46.0207, lng: 7.7491, keys: ['策馬特', '馬特洪峰', 'zermatt'] },
-    { name: '德國慕尼黑', short: '慕尼黑', lat: 48.1351, lng: 11.5820, keys: ['慕尼黑', '德國', 'munich'] },
-    { name: '奧地利維也納', short: '維也納', lat: 48.2082, lng: 16.3738, keys: ['維也納', '奧地利', 'vienna'] },
-    { name: '捷克布拉格', short: '布拉格', lat: 50.0755, lng: 14.4378, keys: ['布拉格', '捷克', 'prague'] },
+    { name: '德國慕尼黑', short: '慕尼黑', lat: 48.1351, lng: 11.5820, keys: ['慕尼黑', '德國', 'munich', 'münchen'] },
+    { name: '奧地利維也納', short: '維也納', lat: 48.2082, lng: 16.3738, keys: ['維也納', '奧地利', 'vienna', 'wien'] },
+    { name: '捷克布拉格', short: '布拉格', lat: 50.0755, lng: 14.4378, keys: ['布拉格', '捷克', 'prague', 'praha'] },
     { name: '西班牙巴塞隆納', short: '巴塞隆納', lat: 41.3874, lng: 2.1686, keys: ['巴塞隆納', '西班牙', 'barcelona'] },
     { name: '荷蘭阿姆斯特丹', short: '阿姆斯特丹', lat: 52.3676, lng: 4.9041, keys: ['阿姆斯特丹', '荷蘭', 'amsterdam'] },
     { name: '冰島雷克雅維克', short: '雷克雅維克', lat: 64.1466, lng: -21.9426, keys: ['雷克雅維克', '冰島', 'reykjavik'] },
@@ -164,6 +167,32 @@
     { name: '土耳其伊斯坦堡', short: '伊斯坦堡', lat: 41.0082, lng: 28.9784, keys: ['伊斯坦堡', '土耳其', 'istanbul'] },
     { name: '杜拜', short: '杜拜', lat: 25.2048, lng: 55.2708, keys: ['杜拜', 'dubai'] }
   ];
+
+  /**
+   * 將「日本・東京」「台灣台北」「北海道札幌」等複合地名清洗成乾淨的單一城市名
+   */
+  function toSingleCityName(rawStr) {
+    let s = String(rawStr || '').trim();
+    if (!s) return '目的地';
+    if (s.includes('・')) {
+      s = s.split('・').pop().trim();
+    }
+    if (/[、,，／]/.test(s)) {
+      s = s.split(/[、,，／]/)[0].trim();
+    }
+    const countryPrefixes = [
+      '台灣', '臺灣', '日本', '北海道', '韓國', '泰國', '越南', '馬來西亞',
+      '印尼', '菲律賓', '澳洲', '紐西蘭', '英國', '法國', '義大利', '瑞士',
+      '德國', '奧地利', '捷克', '西班牙', '荷蘭', '冰島', '美國', '加拿大', '土耳其'
+    ];
+    for (const pre of countryPrefixes) {
+      if (s.startsWith(pre) && s.length > pre.length) {
+        s = s.slice(pre.length).trim();
+        break;
+      }
+    }
+    return s || String(rawStr || '').trim();
+  }
 
   function matchPresetLocation(rawStr) {
     const q = String(rawStr || '').trim().toLowerCase();
@@ -553,11 +582,168 @@
     return state.vm?.currentTripId || state.vm?.tripData?.tripName || 'default_trip';
   }
 
+  function getHotelSignature() {
+    const hotels = Array.isArray(state.vm?.tripData?.accommodations) ? state.vm.tripData.accommodations : [];
+    const startDate = String(state.vm?.tripData?.startDate || '');
+    const hSig = hotels
+      .map(h => `${h?.dateRange || ''}|${h?.address || ''}|${h?.name || ''}|${h?.nameEn || ''}`)
+      .join(';');
+    return `${startDate}#${hSig}`;
+  }
+
   function getTripDestSignature() {
     const destStr = String(state.vm?.tripData?.destination || '').trim();
     const list = Array.isArray(state.vm?.tripData?.destinations) ? state.vm.tripData.destinations : [];
     const listSig = list.map(d => `${d.countryCode || ''}:${d.name || ''}:${d.lat ?? ''},${d.lng ?? ''}`).join('|');
-    return `${getTripStorageId()}|${destStr}|${listSig}`;
+    return `${getTripStorageId()}|${destStr}|${listSig}|${getHotelSignature()}`;
+  }
+
+  function formatDateISO(d) {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+
+  function parseHotelDateRange(rangeStr) {
+    if (!rangeStr) return null;
+    const parts = String(rangeStr).split(/\s*(?:至|~|～|to)\s*/i).map(s => s.trim()).filter(Boolean);
+    const parseOne = (str) => {
+      const m = String(str || '').match(/(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
+      if (!m) return null;
+      const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+      return isNaN(d.getTime()) ? null : d;
+    };
+    const start = parseOne(parts[0]);
+    if (!start) return null;
+    const end = parseOne(parts[1]) || start;
+    return { start, end };
+  }
+
+  /**
+   * 依飯店地址與中英文名稱辨識所屬單一城市（優先比對行程已設定的目的地，再查內建字典）
+   */
+  function resolveHotelCity(hotel) {
+    if (!hotel) return null;
+    const combined = `${hotel.address || ''} ${hotel.name || ''} ${hotel.nameEn || ''}`.trim();
+    if (!combined) return null;
+    const low = combined.toLowerCase();
+
+    // 1. 優先比對行程已經建立好的城市（確保座標與名稱完全一致）
+    for (const c of state.cities) {
+      const shortLow = String(c.short || c.name || '').trim().toLowerCase();
+      if (shortLow.length >= 2 && low.includes(shortLow)) {
+        return {
+          id: c.id,
+          name: toSingleCityName(c.name),
+          short: toSingleCityName(c.short || c.name),
+          lat: c.lat,
+          lng: c.lng
+        };
+      }
+    }
+
+    // 2. 比對內建 80+ 城市與飯店商圈字典
+    const preset = matchPresetLocation(combined);
+    if (preset) {
+      const existing = state.cities.find(c => Math.abs(c.lat - preset.lat) < 0.06 && Math.abs(c.lng - preset.lng) < 0.06);
+      if (existing) {
+        return {
+          id: existing.id,
+          name: toSingleCityName(existing.name),
+          short: toSingleCityName(existing.short || existing.name),
+          lat: existing.lat,
+          lng: existing.lng
+        };
+      }
+      return {
+        id: `hotel_city_${preset.short}`,
+        name: preset.short,
+        short: preset.short,
+        lat: preset.lat,
+        lng: preset.lng
+      };
+    }
+    return null;
+  }
+
+  /**
+   * 建立「方案 B：隨住宿自動切換」排程表
+   * - 每一晚依入住飯店決定城市
+   * - 最後退房日（當天沒有新入住）自動沿用退房城市
+   * - 若旅程進行中，算出「今晚所在城市」供頂部膠囊與主視覺即時切換
+   */
+  function buildHotelSchedule() {
+    const hotels = Array.isArray(state.vm?.tripData?.accommodations) ? state.vm.tripData.accommodations : [];
+    const primaryFallback = state.cities[0] || null;
+    const dateCityMap = new Map(); // "YYYY-MM-DD" -> { city, hotelName, isCheckoutDay }
+    const checkoutCandidates = [];
+    const uniqueCityMap = new Map();
+
+    const registerUnique = (city) => {
+      if (!city) return;
+      const key = `${Number(city.lat).toFixed(2)},${Number(city.lng).toFixed(2)}`;
+      if (!uniqueCityMap.has(key)) uniqueCityMap.set(key, city);
+    };
+
+    hotels.forEach(h => {
+      const range = parseHotelDateRange(h?.dateRange);
+      if (!range) return;
+      const resolved = resolveHotelCity(h) || primaryFallback;
+      if (!resolved) return;
+
+      const hotelTitle = String(h.name || h.nameEn || '').trim();
+      registerUnique(resolved);
+
+      const startMs = range.start.getTime();
+      const endMs = range.end.getTime();
+      const nights = Math.max(0, Math.round((endMs - startMs) / 86400000));
+
+      if (nights === 0) {
+        const iso = formatDateISO(range.start);
+        dateCityMap.set(iso, { city: resolved, hotelName: hotelTitle, isCheckoutDay: false });
+      } else {
+        // 入住當晚至退房前一晚
+        for (let i = 0; i < nights && i < 60; i++) {
+          const d = new Date(startMs + i * 86400000);
+          dateCityMap.set(formatDateISO(d), { city: resolved, hotelName: hotelTitle, isCheckoutDay: false });
+        }
+        // 紀錄退房日（若退房日當晚無其他飯店入住，就沿用此城市）
+        checkoutCandidates.push({
+          iso: formatDateISO(range.end),
+          city: resolved,
+          hotelName: hotelTitle
+        });
+      }
+    });
+
+    checkoutCandidates.forEach(item => {
+      if (!dateCityMap.has(item.iso)) {
+        dateCityMap.set(item.iso, { city: item.city, hotelName: item.hotelName, isCheckoutDay: true });
+      }
+    });
+
+    const todayIso = formatDateISO(new Date());
+    const todayEntry = dateCityMap.get(todayIso) || null;
+
+    // 找出依日期排序的第一晚住宿
+    const sortedDates = Array.from(dateCityMap.keys()).sort();
+    const firstEntry = sortedDates.length > 0 ? dateCityMap.get(sortedDates[0]) : null;
+
+    const uniqueCities = Array.from(uniqueCityMap.values());
+    // 只要住宿涵蓋 2 個以上不同城市，或任一住宿城市與主目的地不同，即開啟「🏨 隨住宿」模式
+    const hasDiffFromPrimary = primaryFallback && uniqueCities.some(
+      c => Math.abs(c.lat - primaryFallback.lat) > 0.08 || Math.abs(c.lng - primaryFallback.lng) > 0.08
+    );
+    const hasMultiHotelMode = uniqueCities.length >= 2 || Boolean(hasDiffFromPrimary);
+
+    return {
+      hasMultiHotelMode,
+      dateCityMap,
+      todayEntry,
+      firstEntry,
+      uniqueCities
+    };
   }
 
   function loadSavedExtraCities() {
@@ -618,10 +804,11 @@
         if (lat !== null && lng !== null) {
           const dup = tripCities.some(tc => Math.abs(tc.lat - lat) < 0.04 && Math.abs(tc.lng - lng) < 0.04);
           if (!dup) {
+            const singleName = toSingleCityName(d.name);
             tripCities.push({
-              id: `trip_dest_${i}_${d.name}`,
-              name: d.countryName && d.countryName !== d.name ? `${d.countryName}・${d.name}` : d.name,
-              short: d.name.length > 5 ? d.name.slice(0, 4) : d.name,
+              id: `trip_dest_${i}_${singleName}`,
+              name: singleName,
+              short: singleName.length > 5 ? singleName.slice(0, 4) : singleName,
               lat,
               lng,
               isDefault: tripCities.length === 0,
@@ -647,8 +834,8 @@
           const dup = tripCities.some(tc => Math.abs(tc.lat - preset.lat) < 0.04 && Math.abs(tc.lng - preset.lng) < 0.04);
           if (!dup) {
             tripCities.push({
-              id: i === 0 ? 'default_dest' : `trip_dest_${i}_${preset.name}`,
-              name: (candidates.length === 1 && dest.length <= 14) ? dest : preset.name,
+              id: i === 0 ? 'default_dest' : `trip_dest_${i}_${preset.short}`,
+              name: preset.short,
               short: preset.short,
               lat: preset.lat,
               lng: preset.lng,
@@ -662,10 +849,11 @@
             const top = found[0];
             const dup = tripCities.some(tc => Math.abs(tc.lat - top.lat) < 0.04 && Math.abs(tc.lng - top.lng) < 0.04);
             if (!dup) {
+              const singleName = toSingleCityName(top.name);
               tripCities.push({
-                id: i === 0 ? 'default_dest' : `trip_dest_${i}_${top.name}`,
-                name: (candidates.length === 1 && dest.length <= 14) ? dest : top.name,
-                short: top.name.length > 4 ? top.name.slice(0, 4) : top.name,
+                id: i === 0 ? 'default_dest' : `trip_dest_${i}_${singleName}`,
+                name: singleName,
+                short: singleName.length > 5 ? singleName.slice(0, 4) : singleName,
                 lat: top.lat,
                 lng: top.lng,
                 isDefault: tripCities.length === 0,
@@ -679,10 +867,11 @@
 
     // 3. 若行程沒寫目的地或完全查不到，預設帶入台北並允許使用者在視窗內隨時搜尋
     if (tripCities.length === 0) {
+      const fallbackSingle = dest ? toSingleCityName(dest) : '台北';
       tripCities.push({
         id: 'default_dest',
-        name: dest || '台北',
-        short: '台北',
+        name: fallbackSingle,
+        short: fallbackSingle.length > 5 ? fallbackSingle.slice(0, 4) : fallbackSingle,
         lat: 25.0330,
         lng: 121.5654,
         isDefault: true,
@@ -690,23 +879,34 @@
       });
     }
 
-    // 合併使用者另外於天氣視窗搜尋暫存的城市（自動去重）
-    const dedupExtras = extraCities.filter(ex =>
-      !tripCities.some(tc => Math.abs(tc.lat - ex.lat) < 0.05 && Math.abs(tc.lng - ex.lng) < 0.05)
-    );
+    // 合併使用者另外於天氣視窗搜尋暫存的城市（清洗為單一城市名並自動去重）
+    const dedupExtras = extraCities
+      .map(ex => {
+        const cleanName = toSingleCityName(ex.name);
+        return { ...ex, name: cleanName, short: cleanName.length > 5 ? cleanName.slice(0, 4) : cleanName };
+      })
+      .filter(ex => !tripCities.some(tc => Math.abs(tc.lat - ex.lat) < 0.05 && Math.abs(tc.lng - ex.lng) < 0.05));
 
     state.cities = [...tripCities, ...dedupExtras];
-    if (!state.cities.some(c => c.id === state.activeCityId)) {
-      state.activeCityId = state.cities[0].id;
+
+    // 建立「隨住宿自動切換」排程表
+    state.hotelSchedule = buildHotelSchedule();
+
+    const validIds = new Set(state.cities.map(c => c.id));
+    if (state.hotelSchedule.hasMultiHotelMode) validIds.add(AUTO_HOTEL_ID);
+
+    if (!state.activeCityId || !validIds.has(state.activeCityId)) {
+      state.activeCityId = state.hotelSchedule.hasMultiHotelMode ? AUTO_HOTEL_ID : state.cities[0].id;
     }
     state.lastDestSynced = getTripDestSignature();
 
-    // 同步主目的地即時溫度與圖示回頂部天氣膠囊
+    // 同步頂部天氣小膠囊：旅程進行中優先同步「今晚飯店城市」，否則同步第一目的地
     if (autoFillHeader && state.vm && state.vm.appState === 'TRIP') {
       try {
-        const primaryCity = state.cities[0];
-        const w = await fetchCityWeather(primaryCity, false);
-        if (w && state.vm && (forceUpdateHeader || !state.vm.currentWeather)) {
+        const headerCity = state.hotelSchedule?.todayEntry?.city || state.cities[0];
+        const w = await fetchCityWeather(headerCity, false);
+        const hasTodayHotel = Boolean(state.hotelSchedule?.todayEntry?.city);
+        if (w && state.vm && (forceUpdateHeader || hasTodayHotel || !state.vm.currentWeather)) {
           state.vm.currentWeather = { temp: w.temp, icon: w.icon };
         }
       } catch (e) {}
@@ -1240,21 +1440,47 @@
       }
       .swp-day-btn:hover { background: rgba(255, 255, 255, 0.11); }
       .swp-day-left {
-        width: 106px;
+        width: 112px;
         flex-shrink: 0;
         display: flex;
         align-items: center;
         gap: 6px;
+      }
+      .swp-day-tags {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 2px;
+        min-width: 0;
       }
       .swp-day-badge {
         background: #fde047;
         color: #0f172a;
         font-size: 9.5px;
         font-weight: 900;
-        padding: 2px 5px;
+        padding: 1.5px 5px;
         border-radius: 6px;
         white-space: nowrap;
         flex-shrink: 0;
+        line-height: 1.2;
+      }
+      .swp-day-city {
+        background: rgba(255, 255, 255, 0.22);
+        border: 1px solid rgba(255, 255, 255, 0.3);
+        color: #ffffff;
+        font-size: 9px;
+        font-weight: 900;
+        padding: 1px 5px;
+        border-radius: 6px;
+        white-space: nowrap;
+        max-width: 58px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        line-height: 1.25;
+      }
+      .swp-hotel-pill {
+        border-color: rgba(253, 224, 71, 0.55);
+        background: rgba(250, 204, 21, 0.2);
       }
       .swp-day-mid {
         width: 42px;
@@ -1471,6 +1697,29 @@
   // ==========================================================================
   // 9. 開啟 / 關閉 / 渲染 Apple Weather 精品氣象視窗（局部更新不跳回頂部）
   // ==========================================================================
+  function getAutoHotelHeroInfo() {
+    const sched = state.hotelSchedule;
+    if (sched?.todayEntry?.city) {
+      return {
+        city: sched.todayEntry.city,
+        tag: sched.todayEntry.isCheckoutDay ? '🏨 今日退房城市' : '🏨 今晚住宿',
+        hotelName: sched.todayEntry.hotelName || ''
+      };
+    }
+    if (sched?.firstEntry?.city) {
+      return {
+        city: sched.firstEntry.city,
+        tag: '🏨 隨住宿切換',
+        hotelName: sched.firstEntry.hotelName || ''
+      };
+    }
+    return {
+      city: state.cities[0] || null,
+      tag: '🏨 隨住宿切換',
+      hotelName: ''
+    };
+  }
+
   async function openWeatherModal() {
     if (!state.vm || state.vm.appState !== 'TRIP') return;
     if (!state.isOpen) {
@@ -1484,7 +1733,7 @@
     state.expandedDayIdx = null;
     state.errorMsg = '';
 
-    // 確保城市清單已依目前行程初始化
+    // 確保城市清單與住宿排程已依目前行程初始化
     const currentSig = getTripDestSignature();
     if (state.cities.length === 0 || state.lastDestSynced !== currentSig) {
       state.loadingCityId = 'init';
@@ -1506,6 +1755,59 @@
   }
 
   async function loadActiveCityWeather(forceRefresh = false, resetScroll = false) {
+    const isAutoHotel = state.activeCityId === AUTO_HOTEL_ID && state.hotelSchedule?.hasMultiHotelMode;
+
+    // 方案 B：「🏨 隨住宿切換」模式 -> 並行抓取主視覺城市與所有住宿城市氣象
+    if (isAutoHotel) {
+      const heroInfo = getAutoHotelHeroInfo();
+      const primaryCity = heroInfo.city || state.cities[0];
+      if (!primaryCity) return;
+
+      const citiesToFetch = [];
+      const seenKeys = new Set();
+      const pushCity = (c) => {
+        if (!c || typeof c.lat !== 'number' || typeof c.lng !== 'number') return;
+        const k = `${Number(c.lat).toFixed(3)},${Number(c.lng).toFixed(3)}`;
+        if (!seenKeys.has(k)) {
+          seenKeys.add(k);
+          citiesToFetch.push(c);
+        }
+      };
+      pushCity(primaryCity);
+      if (state.cities[0]) pushCity(state.cities[0]);
+      (state.hotelSchedule?.uniqueCities || []).forEach(pushCity);
+
+      const needFetch = forceRefresh || citiesToFetch.some(c => {
+        const ck = `${Number(c.lat).toFixed(3)},${Number(c.lng).toFixed(3)}`;
+        return !state.weatherCache.has(ck) || (Date.now() - state.weatherCache.get(ck).ts) >= CACHE_TTL_MS;
+      });
+
+      state.errorMsg = '';
+      if (needFetch) {
+        state.loadingCityId = AUTO_HOTEL_ID;
+        renderWeatherModal({ resetScroll });
+      }
+
+      try {
+        await Promise.all(citiesToFetch.map(c => fetchCityWeather(c, forceRefresh).catch(() => null)));
+        state.loadingCityId = '';
+        const pk = `${Number(primaryCity.lat).toFixed(3)},${Number(primaryCity.lng).toFixed(3)}`;
+        const pw = state.weatherCache.get(pk)?.data;
+        if (!pw) {
+          state.errorMsg = '目前無法取得最新氣象資料，請檢查網路連線後重試。';
+        } else if (state.vm) {
+          state.vm.currentWeather = { temp: pw.temp, icon: pw.icon };
+          if (forceRefresh) showToast('🔄 已更新所有住宿城市最新氣象');
+        }
+      } catch (e) {
+        state.loadingCityId = '';
+        state.errorMsg = '目前無法取得最新氣象資料，請檢查網路連線後重試。';
+      }
+      renderWeatherModal({ resetScroll });
+      return;
+    }
+
+    // 單一城市模式
     const city = state.cities.find(c => c.id === state.activeCityId) || state.cities[0];
     if (!city) return;
     state.activeCityId = city.id;
@@ -1523,8 +1825,7 @@
     try {
       const data = await fetchCityWeather(city, forceRefresh);
       state.loadingCityId = '';
-      // 若為預設目的地，同步最新溫度與圖示回主程式頂部小膠囊
-      if (city.isDefault && data && state.vm) {
+      if (city.isDefault && data && state.vm && !state.hotelSchedule?.todayEntry?.city) {
         state.vm.currentWeather = { temp: data.temp, icon: data.icon };
       }
       if (forceRefresh) showToast(`🔄 已更新「${city.name}」即時氣象`);
@@ -1539,17 +1840,32 @@
     if (!modalHostEl || !state.isOpen) return;
     const { resetScroll = false, scrollToDayIdx = null } = options;
 
-    const city = state.cities.find(c => c.id === state.activeCityId) || state.cities[0];
+    const isAutoHotel = state.activeCityId === AUTO_HOTEL_ID && Boolean(state.hotelSchedule?.hasMultiHotelMode);
+    const autoHero = isAutoHotel ? getAutoHotelHeroInfo() : null;
+    const city = isAutoHotel
+      ? (autoHero?.city || state.cities[0])
+      : (state.cities.find(c => c.id === state.activeCityId) || state.cities[0]);
+
     const cacheKey = city ? `${Number(city.lat).toFixed(3)},${Number(city.lng).toFixed(3)}` : '';
     const w = cacheKey ? state.weatherCache.get(cacheKey)?.data : null;
     const isLoading = Boolean(state.loadingCityId);
     const theme = w?.theme || 'sunny';
 
-    // 多城市快切膠囊
-    const cityPillsHtml = state.cities.map(c => {
+    // 方案 B：「🏨 隨住宿」專屬膠囊（住宿涵蓋多城市時自動浮現在最前面）
+    const autoHotelPillHtml = state.hotelSchedule?.hasMultiHotelMode
+      ? `
+        <button type="button" class="swp-city-pill swp-hotel-pill ${isAutoHotel ? 'swp-active' : ''}" data-act="select-city" data-cid="${AUTO_HOTEL_ID}" title="依每晚住宿飯店自動切換城市天氣">
+          <span>🏨</span>
+          <span>隨住宿</span>
+        </button>
+      `
+      : '';
+
+    // 多城市快切膠囊（一律呈現乾淨的單一城市名）
+    const cityPillsHtml = autoHotelPillHtml + state.cities.map(c => {
       const ck = `${Number(c.lat).toFixed(3)},${Number(c.lng).toFixed(3)}`;
       const cw = state.weatherCache.get(ck)?.data;
-      const active = c.id === state.activeCityId;
+      const active = !isAutoHotel && c.id === state.activeCityId;
       return `
         <button type="button" class="swp-city-pill ${active ? 'swp-active' : ''}" data-act="select-city" data-cid="${esc(c.id)}">
           <span>${cw ? cw.icon : '📍'}</span>
@@ -1601,7 +1917,7 @@
         <div class="swp-state-box">
           <div style="font-size:44px;">🌤️</div>
           <div style="font-size:15px;font-weight:900;">正在讀取「${esc(city?.name || '目的地')}」最新氣象...</div>
-          <div style="font-size:11.5px;opacity:0.8;font-weight:700;">同步取得即時體感、24 小時逐時與 14 天預報</div>
+          <div style="font-size:11.5px;opacity:0.8;font-weight:700;">${isAutoHotel ? '正在同步各晚住宿城市的 14 天預報' : '同步取得即時體感、24 小時逐時與 14 天預報'}</div>
         </div>
       `;
     } else if (state.errorMsg && !w) {
@@ -1634,12 +1950,31 @@
         </div>
       `).join('');
 
-      // 14 天預報彩條（含自動對齊行程 Day 1 ~ Day N）
-      const gMin = Math.min(...w.daily.map(d => d.min));
-      const gMax = Math.max(...w.daily.map(d => d.max));
+      // 14 天預報資料：在「🏨 隨住宿」模式下，逐日拼接當晚入住飯店所在城市的天氣
+      const composedDaily = w.daily.map((baseDay) => {
+        if (!isAutoHotel || !state.hotelSchedule?.dateCityMap) {
+          return { ...baseDay, cityTag: '', hotelName: '', isCheckoutDay: false };
+        }
+        const entry = state.hotelSchedule.dateCityMap.get(baseDay.iso);
+        if (!entry || !entry.city) {
+          return { ...baseDay, cityTag: '', hotelName: '', isCheckoutDay: false };
+        }
+        const ck = `${Number(entry.city.lat).toFixed(3)},${Number(entry.city.lng).toFixed(3)}`;
+        const cw = state.weatherCache.get(ck)?.data;
+        const matchedDay = cw?.daily?.find(item => item.iso === baseDay.iso);
+        return {
+          ...(matchedDay || baseDay),
+          cityTag: entry.city.short || entry.city.name,
+          hotelName: entry.hotelName || '',
+          isCheckoutDay: Boolean(entry.isCheckoutDay)
+        };
+      });
+
+      const gMin = Math.min(...composedDaily.map(d => d.min));
+      const gMax = Math.max(...composedDaily.map(d => d.max));
       const span = Math.max(1, gMax - gMin);
 
-      const dailyHtml = w.daily.map((d, idx) => {
+      const dailyHtml = composedDaily.map((d, idx) => {
         const dayBadge = getTripDayBadge(d.iso);
         const leftPct = (((d.min - gMin) / span) * 100).toFixed(1);
         const widthPct = Math.max(10, ((d.max - d.min) / span) * 100).toFixed(1);
@@ -1650,11 +1985,16 @@
           <div class="swp-day-wrap">
             <button type="button" class="swp-day-btn" data-act="toggle-day" data-day-idx="${idx}">
               <div class="swp-day-left">
-                <div style="display:flex;flex-direction:column;line-height:1.2;">
+                <div style="display:flex;flex-direction:column;line-height:1.2;flex-shrink:0;">
                   <span class="swp-tnum" style="font-size:12px;font-weight:900;">${esc(d.wk === '今天' ? '今天' : d.dateStr)}</span>
                   <span style="font-size:10px;font-weight:700;opacity:0.74;">${esc(d.wk === '今天' ? d.dateStr : d.wk)}</span>
                 </div>
-                ${dayBadge ? `<span class="swp-day-badge">${esc(dayBadge)}</span>` : ''}
+                ${(dayBadge || d.cityTag) ? `
+                  <div class="swp-day-tags">
+                    ${dayBadge ? `<span class="swp-day-badge">${esc(dayBadge)}</span>` : ''}
+                    ${d.cityTag ? `<span class="swp-day-city">${esc(d.cityTag)}</span>` : ''}
+                  </div>
+                ` : ''}
               </div>
 
               <div class="swp-day-mid">
@@ -1673,6 +2013,7 @@
 
             ${isExp ? `
               <div class="swp-day-detail">
+                ${d.cityTag ? `<span style="width:100%;color:#fef08a;">🏨 ${d.isCheckoutDay ? '退房出發城市' : '當晚住宿城市'}：${esc(d.cityTag)}${d.hotelName ? `（${esc(d.hotelName)}）` : ''}</span>` : ''}
                 <span>✨ ${esc(d.desc)}</span>
                 <span>💧 降雨 ${d.pop}%</span>
                 <span>💨 風速 ${d.wind} km/h</span>
@@ -1684,13 +2025,18 @@
         `;
       }).join('');
 
+      const heroDisplayTitle = toSingleCityName(city?.name || '目的地');
+      const heroBadgeHtml = isAutoHotel
+        ? `<span class="swp-def-tag">${esc(autoHero?.tag || '🏨 隨住宿切換')}</span>`
+        : '';
+
       mainBodyHtml = `
-        <!-- 主視覺 -->
+        <!-- 主視覺（極簡單一城市名） -->
         <div class="swp-hero">
           ${localTimeStr ? `<div class="swp-local-time">🕒 ${esc(localTimeStr)}</div>` : ''}
           <div class="swp-city-title-row">
-            <h2 class="swp-city-name">${esc(city?.name || '目的地')}</h2>
-            ${(city?.isDefault || city?.isTripDest) ? `<span class="swp-def-tag">${city?.isDefault ? '主目的地' : '行程目的地'}</span>` : ''}
+            <h2 class="swp-city-name">${esc(heroDisplayTitle)}</h2>
+            ${heroBadgeHtml}
           </div>
           <div class="swp-temp-row">
             <span class="swp-hero-icon">${w.icon}</span>
@@ -1730,7 +2076,7 @@
         <!-- 14 天預報 -->
         <div class="swp-glass swp-card-pad">
           <div class="swp-card-head">
-            <span class="swp-card-title">📅 14 天完整預報</span>
+            <span class="swp-card-title">${isAutoHotel ? '📅 14 天預報（依住宿自動換城）' : '📅 14 天完整預報'}</span>
             <span style="font-size:10px;font-weight:800;color:#fef08a;background:rgba(245,158,11,0.28);border:1px solid rgba(253,224,71,0.35);padding:2px 8px;border-radius:999px;">點列看詳情</span>
           </div>
           <div class="swp-daily-list">
@@ -1946,10 +2292,11 @@
       return;
     }
 
-    const shortName = loc.name.length > 5 ? loc.name.slice(0, 4) : loc.name;
+    const singleName = toSingleCityName(loc.name);
+    const shortName = singleName.length > 5 ? singleName.slice(0, 4) : singleName;
     const newCity = {
       id: 'city_' + Math.random().toString(36).slice(2, 9),
-      name: loc.name,
+      name: singleName,
       short: shortName,
       lat: loc.lat,
       lng: loc.lng,
@@ -2072,7 +2419,7 @@
         }
       }, { flush: 'sync' });
 
-      // 切換旅程或修改目的地時，自動同步多目的地清單並更新頂部天氣膠囊
+      // 切換旅程、修改目的地或更新住宿日期／地址時，自動同步多城市清單與隨住宿排程
       vm.$watch(
         () => `${vm.appState}|${getTripDestSignature()}`,
         () => {
