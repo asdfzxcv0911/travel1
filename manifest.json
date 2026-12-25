@@ -1,6 +1,6 @@
 {
 "name": "旅遊行程表",
-"short_name": "智慧旅遊",
+"short_name": "旅遊行程表",
 "start_url": "./",
 "display": "standalone",
 "background_color": "#ffffff",
