@@ -7,8 +7,8 @@
  *   1. 🎨 動態天空主視覺 ＋ 細微天氣粒子（晴光 / 多雲 / 雨絲 / 飄雪 / 星空夜晚自動切換）
  *   2. 🧥 智慧穿搭 ＆ 出門裝備提醒（依即時溫差、體感、降雨機率、紫外線與風速自動分析）
  *   3. 🕒 未來 24 小時逐時預報橫向滑動列（含逐時降雨機率 % 與溫度）
- *   4. 📅 14 天完整預報 ＋ Apple Weather 溫度彩條 ＋ 自動對齊行程 Day 1 ~ Day N（點列展開詳情）
- *   5. 🏙️ 多城市快切膠囊 ＋ 全球城市搜尋新增（依每趟行程獨立記憶，跨縣市旅遊超方便）
+ *   4. 📅 14 天完整預報 ＋ Apple Weather 溫度彩條 ＋ 自動對齊行程 Day 1 ~ Day N（點列原地展開）
+ *   5. 🏙️ 多城市快切膠囊 ＋ 全球城市搜尋新增（自動聯動 destination-plugin.js 多目的地）
  *   6. 📍 內建 80+ 台灣與各國熱門旅遊區防呆字典，解決廣域目的地抓不到天氣的痛點
  * ============================================================================
  */
@@ -20,26 +20,26 @@
   window.__SMART_WEATHER_PLUGIN_LOADED__ = true;
 
   // ==========================================================================
-  // 1. 外掛獨立狀態與快取管理
+  // 1. 常數與外掛獨立狀態管理
   // ==========================================================================
-  const STORAGE_KEY = 'smarttravel_weather_cities_v1';
-  const CACHE_TTL_MS = 10 * 60 * 1000; // 10 分鐘記憶體快取，切換城市更流暢
+  const STORAGE_KEY = 'smarttravel_weather_extra_cities_v1';
+  const CACHE_TTL_MS = 10 * 60 * 1000; // 10 分鐘氣象智慧快取
 
   const state = {
     vm: null,
     isOpen: false,
+    cities: [],               // [{ id, name, short, lat, lng, isDefault, isTripDest }]
+    activeCityId: '',
+    lastDestSynced: '',
+    weatherCache: new Map(),  // "lat,lng" -> { ts, data }
+    loadingCityId: '',
+    errorMsg: '',
+    expandedDayIdx: null,
     searchOpen: false,
     searchQuery: '',
     searchLoading: false,
     searchResults: [],
     searchError: '',
-    cities: [],              // [{ id, name, short, lat, lng, isDefault }]
-    activeCityId: '',
-    expandedDayIdx: null,
-    weatherCache: new Map(), // key: "lat,lng" -> { ts, data }
-    loadingCityId: '',
-    errorMsg: '',
-    lastDestSynced: '',
     renderedTheme: '',
     toastTimer: null,
     bodyPrevOverflow: '',
@@ -47,118 +47,143 @@
   };
 
   let overlayRootEl = null;
-  let modalHostEl = null;
   let toastEl = null;
+  let modalHostEl = null;
 
   // ==========================================================================
-  // 2. 台灣 ＆ 全球熱門旅遊地座標直達字典（支援廣域地名與溫泉/風景區）
+  // 2. 內建 80+ 台灣與各國熱門旅遊地區座標字典（解決廣域地名查無座標問題）
   // ==========================================================================
   const PRESET_LOCATIONS = [
-    // 🇹🇼 台灣各地與離島
-    { keywords: ['台北', '臺北', 'taipei', '淡水', '北投', '陽明山', '九份'], name: '台北', lat: 25.0330, lng: 121.5654 },
-    { keywords: ['新北', '板橋', '烏來'], name: '新北', lat: 25.0120, lng: 121.4657 },
-    { keywords: ['基隆', 'keelung'], name: '基隆', lat: 25.1276, lng: 121.7392 },
-    { keywords: ['桃園', 'taoyuan', '中壢', '大溪'], name: '桃園', lat: 24.9936, lng: 121.3010 },
-    { keywords: ['新竹', 'hsinchu'], name: '新竹', lat: 24.8138, lng: 120.9675 },
-    { keywords: ['苗栗', 'miaoli', '南庄', '三義'], name: '苗栗', lat: 24.5602, lng: 120.8214 },
-    { keywords: ['台中', '臺中', 'taichung', '谷關', '逢甲'], name: '台中', lat: 24.1477, lng: 120.6736 },
-    { keywords: ['南投', '日月潭', '清境', '溪頭', '埔里', '合歡山'], name: '南投', lat: 23.8601, lng: 120.9163 },
-    { keywords: ['彰化', '鹿港', 'changhua'], name: '彰化', lat: 24.0518, lng: 120.5161 },
-    { keywords: ['嘉義', '阿里山', 'chiayi'], name: '嘉義', lat: 23.4801, lng: 120.4491 },
-    { keywords: ['台南', '臺南', 'tainan', '安平'], name: '台南', lat: 22.9999, lng: 120.2269 },
-    { keywords: ['高雄', 'kaohsiung', '左營', '旗津'], name: '高雄', lat: 22.6273, lng: 120.3014 },
-    { keywords: ['墾丁', '恆春', 'kenting', 'hengchun'], name: '墾丁', lat: 21.9465, lng: 120.7975 },
-    { keywords: ['屏東', 'pingtung', '小琉球', '東港'], name: '屏東', lat: 22.6714, lng: 120.4881 },
-    { keywords: ['宜蘭', 'yilan', '礁溪', '羅東', '太平山'], name: '宜蘭', lat: 24.7570, lng: 121.7530 },
-    { keywords: ['花蓮', 'hualien', '花東', '太魯閣'], name: '花蓮', lat: 23.9872, lng: 121.6015 },
-    { keywords: ['台東', '臺東', 'taitung', '知本', '池上', '鹿野', '綠島', '蘭嶼'], name: '台東', lat: 22.7583, lng: 121.1444 },
-    { keywords: ['澎湖', 'penghu', '馬公'], name: '澎湖', lat: 23.5712, lng: 119.5793 },
-    { keywords: ['金門', 'kinmen'], name: '金門', lat: 24.4367, lng: 118.3186 },
-    { keywords: ['馬祖', 'matsu', '南竿'], name: '馬祖', lat: 26.1506, lng: 119.9289 },
+    // 🇹🇼 台灣各地與熱門景點
+    { name: '台灣台北', short: '台北', lat: 25.0330, lng: 121.5654, keys: ['台北', '臺北', 'taipei', '淡水', '北投', '陽明山', '九份'] },
+    { name: '台灣新北', short: '新北', lat: 25.0120, lng: 121.4657, keys: ['新北', '板橋', '烏來', '瑞芳'] },
+    { name: '台灣基隆', short: '基隆', lat: 25.1276, lng: 121.7392, keys: ['基隆', 'keelung'] },
+    { name: '台灣桃園', short: '桃園', lat: 24.9936, lng: 121.3010, keys: ['桃園', '中壢', '大溪', 'taoyuan'] },
+    { name: '台灣新竹', short: '新竹', lat: 24.8138, lng: 120.9675, keys: ['新竹', 'hsinchu'] },
+    { name: '台灣苗栗', short: '苗栗', lat: 24.5602, lng: 120.8214, keys: ['苗栗', '南庄', '三義', 'miaoli'] },
+    { name: '台灣台中', short: '台中', lat: 24.1477, lng: 120.6736, keys: ['台中', '臺中', 'taichung', '谷關'] },
+    { name: '台灣南投', short: '南投', lat: 23.8601, lng: 120.9163, keys: ['南投', '日月潭', '清境', '溪頭', '埔里', '合歡山', 'nantou'] },
+    { name: '台灣彰化', short: '彰化', lat: 24.0518, lng: 120.5161, keys: ['彰化', '鹿港', 'changhua'] },
+    { name: '台灣雲林', short: '雲林', lat: 23.7092, lng: 120.4313, keys: ['雲林', 'yunlin'] },
+    { name: '台灣嘉義', short: '嘉義', lat: 23.4801, lng: 120.4491, keys: ['嘉義', '阿里山', 'chiayi'] },
+    { name: '台灣台南', short: '台南', lat: 22.9999, lng: 120.2269, keys: ['台南', '臺南', '安平', 'tainan'] },
+    { name: '台灣高雄', short: '高雄', lat: 22.6273, lng: 120.3014, keys: ['高雄', '旗津', '左營', 'kaohsiung'] },
+    { name: '台灣屏東', short: '屏東', lat: 22.6714, lng: 120.4881, keys: ['屏東', '東港', '小琉球', 'pingtung'] },
+    { name: '台灣墾丁', short: '墾丁', lat: 21.9465, lng: 120.7975, keys: ['墾丁', '恆春', 'kenting', 'hengchun'] },
+    { name: '台灣宜蘭', short: '宜蘭', lat: 24.7570, lng: 121.7530, keys: ['宜蘭', '礁溪', '羅東', '太平山', 'yilan'] },
+    { name: '台灣花蓮', short: '花蓮', lat: 23.9872, lng: 121.6015, keys: ['花蓮', '花東', '太魯閣', 'hualien'] },
+    { name: '台灣台東', short: '台東', lat: 22.7583, lng: 121.1444, keys: ['台東', '臺東', '池上', '知本', '綠島', '蘭嶼', 'taitung'] },
+    { name: '台灣澎湖', short: '澎湖', lat: 23.5712, lng: 119.5793, keys: ['澎湖', '馬公', 'penghu'] },
+    { name: '台灣金門', short: '金門', lat: 24.4367, lng: 118.3186, keys: ['金門', 'kinmen'] },
+    { name: '台灣馬祖', short: '馬祖', lat: 26.1506, lng: 119.9289, keys: ['馬祖', 'matsu'] },
 
-    // 🇯🇵 日本各大區與熱門城市/溫泉
-    { keywords: ['仙台', 'sendai', '日本東北', '東北', '宮城', '松島'], name: '仙台', lat: 38.2682, lng: 140.8694 },
-    { keywords: ['青森', 'aomori', '奧入瀨', '弘前'], name: '青森', lat: 40.8222, lng: 140.7474 },
-    { keywords: ['銀山溫泉', '銀山', '山形', '藏王', 'yamagata'], name: '山形', lat: 38.2554, lng: 140.3396 },
-    { keywords: ['盛岡', '岩手', '花卷', 'morioka'], name: '盛岡', lat: 39.7020, lng: 141.1545 },
-    { keywords: ['秋田', '角館', '田澤湖', 'akita'], name: '秋田', lat: 39.7200, lng: 140.1025 },
-    { keywords: ['福島', '會津若松', '大內宿', 'fukushima'], name: '福島', lat: 37.7608, lng: 140.4747 },
-    { keywords: ['札幌', 'sapporo', '北海道', 'hokkaido'], name: '札幌', lat: 43.0618, lng: 141.3545 },
-    { keywords: ['函館', 'hakodate'], name: '函館', lat: 41.7687, lng: 140.7288 },
-    { keywords: ['小樽', 'otaru'], name: '小樽', lat: 43.1907, lng: 140.9947 },
-    { keywords: ['旭川', '富良野', '美瑛', 'asahikawa'], name: '旭川', lat: 43.7706, lng: 142.3650 },
-    { keywords: ['洞爺湖', '登別', 'noboribetsu'], name: '登別', lat: 42.4128, lng: 141.1066 },
-    { keywords: ['東京', 'tokyo', '關東', '淺草', '新宿', '澀谷', '銀座', '迪士尼'], name: '東京', lat: 35.6762, lng: 139.6503 },
-    { keywords: ['橫濱', 'yokohama', '鎌倉', '江之島'], name: '橫濱', lat: 35.4437, lng: 139.6380 },
-    { keywords: ['箱根', 'hakone', '伊豆', '熱海'], name: '箱根', lat: 35.2324, lng: 139.1069 },
-    { keywords: ['河口湖', '富士山', '富士', 'kawaguchiko'], name: '河口湖', lat: 35.5171, lng: 138.7518 },
-    { keywords: ['輕井澤', 'karuizawa', '長野'], name: '輕井澤', lat: 36.3489, lng: 138.5970 },
-    { keywords: ['日光', '鬼怒川', 'nikko'], name: '日光', lat: 36.7198, lng: 139.6982 },
-    { keywords: ['名古屋', 'nagoya', '中部', '愛知'], name: '名古屋', lat: 35.1815, lng: 136.9066 },
-    { keywords: ['金澤', '北陸', 'kanazawa', '能登'], name: '金澤', lat: 36.5613, lng: 136.6562 },
-    { keywords: ['高山', '白川鄉', '合掌村', '飛驒', 'takayama'], name: '高山', lat: 36.1461, lng: 137.2522 },
-    { keywords: ['富山', '立山黑部', '黑部立山', 'toyama'], name: '富山', lat: 36.6959, lng: 137.2137 },
-    { keywords: ['大阪', 'osaka', '關西', '京阪神', '環球影城'], name: '大阪', lat: 34.6937, lng: 135.5023 },
-    { keywords: ['京都', 'kyoto', '嵐山', '宇治'], name: '京都', lat: 35.0116, lng: 135.7681 },
-    { keywords: ['神戶', 'kobe', '有馬溫泉', '姬路'], name: '神戶', lat: 34.6901, lng: 135.1955 },
-    { keywords: ['奈良', 'nara'], name: '奈良', lat: 34.6851, lng: 135.8048 },
-    { keywords: ['廣島', 'hiroshima', '宮島', '尾道'], name: '廣島', lat: 34.3853, lng: 132.4553 },
-    { keywords: ['岡山', '倉敷', 'okayama'], name: '岡山', lat: 34.6551, lng: 133.9195 },
-    { keywords: ['高松', '四國', '香川', '小豆島', 'takamatsu'], name: '高松', lat: 34.3428, lng: 134.0466 },
-    { keywords: ['松山', '道後溫泉', '愛媛', 'matsuyama'], name: '松山', lat: 33.8392, lng: 132.7657 },
-    { keywords: ['福岡', '博多', 'fukuoka', '九州', '北九州'], name: '福岡', lat: 33.5902, lng: 130.4017 },
-    { keywords: ['熊本', '阿蘇', 'kumamoto'], name: '熊本', lat: 32.8031, lng: 130.7079 },
-    { keywords: ['由布院', '湯布院', '別府', '大分', 'yufuin', 'beppu'], name: '由布院', lat: 33.2660, lng: 131.3550 },
-    { keywords: ['長崎', '佐世保', '豪斯登堡', 'nagasaki'], name: '長崎', lat: 32.7503, lng: 129.8777 },
-    { keywords: ['鹿兒島', '櫻島', '指宿', 'kagoshima'], name: '鹿兒島', lat: 31.5966, lng: 130.5571 },
-    { keywords: ['沖繩', '那霸', 'okinawa', 'naha', '石垣島', '宮古島'], name: '沖繩', lat: 26.2124, lng: 127.6809 },
+    // 🇯🇵 日本熱門城市與溫泉區
+    { name: '日本東京', short: '東京', lat: 35.6762, lng: 139.6503, keys: ['東京', '關東', '新宿', '淺草', '澀谷', '銀座', '迪士尼', 'tokyo'] },
+    { name: '日本大阪', short: '大阪', lat: 34.6937, lng: 135.5023, keys: ['大阪', '關西', '京阪神', '環球影城', 'osaka'] },
+    { name: '日本京都', short: '京都', lat: 35.0116, lng: 135.7681, keys: ['京都', '嵐山', '宇治', 'kyoto'] },
+    { name: '日本仙台', short: '仙台', lat: 38.2682, lng: 140.8694, keys: ['仙台', '日本東北', '東北', '宮城', '松島', 'sendai'] },
+    { name: '日本銀山溫泉', short: '銀山溫泉', lat: 38.5700, lng: 140.5305, keys: ['銀山溫泉', '銀山', '尾花澤', 'ginzan'] },
+    { name: '日本山形', short: '山形', lat: 38.2554, lng: 140.3396, keys: ['山形', '藏王', 'yamagata'] },
+    { name: '日本青森', short: '青森', lat: 40.8222, lng: 140.7474, keys: ['青森', '奧入瀨', '弘前', 'aomori'] },
+    { name: '日本盛岡', short: '盛岡', lat: 39.7020, lng: 141.1545, keys: ['盛岡', '岩手', '花卷', 'morioka'] },
+    { name: '日本秋田', short: '秋田', lat: 39.7200, lng: 140.1025, keys: ['秋田', '角館', '田澤湖', 'akita'] },
+    { name: '日本福島', short: '福島', lat: 37.7608, lng: 140.4747, keys: ['福島', '會津若松', '大內宿', 'fukushima'] },
+    { name: '北海道札幌', short: '札幌', lat: 43.0618, lng: 141.3545, keys: ['札幌', '北海道', 'sapporo', 'hokkaido'] },
+    { name: '北海道函館', short: '函館', lat: 41.7687, lng: 140.7288, keys: ['函館', 'hakodate'] },
+    { name: '北海道小樽', short: '小樽', lat: 43.1907, lng: 140.9947, keys: ['小樽', 'otaru'] },
+    { name: '北海道旭川', short: '旭川', lat: 43.7706, lng: 142.3650, keys: ['旭川', '富良野', '美瑛', 'asahikawa'] },
+    { name: '北海道登別', short: '登別', lat: 42.4128, lng: 141.1066, keys: ['登別', '洞爺湖', 'noboribetsu'] },
+    { name: '日本沖繩', short: '沖繩', lat: 26.2124, lng: 127.6809, keys: ['沖繩', '那霸', '石垣島', '宮古島', 'okinawa', 'naha'] },
+    { name: '日本福岡', short: '福岡', lat: 33.5902, lng: 130.4017, keys: ['福岡', '博多', '九州', 'fukuoka'] },
+    { name: '日本熊本', short: '熊本', lat: 32.8031, lng: 130.7079, keys: ['熊本', '阿蘇', 'kumamoto'] },
+    { name: '日本由布院', short: '由布院', lat: 33.2660, lng: 131.3550, keys: ['由布院', '湯布院', '別府', '大分', 'yufuin'] },
+    { name: '日本長崎', short: '長崎', lat: 32.7503, lng: 129.8777, keys: ['長崎', '豪斯登堡', 'nagasaki'] },
+    { name: '日本鹿兒島', short: '鹿兒島', lat: 31.5966, lng: 130.5571, keys: ['鹿兒島', '櫻島', '指宿', 'kagoshima'] },
+    { name: '日本名古屋', short: '名古屋', lat: 35.1815, lng: 136.9066, keys: ['名古屋', '中部', '愛知', 'nagoya'] },
+    { name: '日本橫濱', short: '橫濱', lat: 35.4437, lng: 139.6380, keys: ['橫濱', '鎌倉', '江之島', 'yokohama'] },
+    { name: '日本神戶', short: '神戶', lat: 34.6901, lng: 135.1955, keys: ['神戶', '有馬溫泉', '姬路', 'kobe'] },
+    { name: '日本奈良', short: '奈良', lat: 34.6851, lng: 135.8048, keys: ['奈良', 'nara'] },
+    { name: '日本箱根', short: '箱根', lat: 35.2324, lng: 139.1069, keys: ['箱根', '伊豆', '熱海', 'hakone'] },
+    { name: '日本河口湖', short: '河口湖', lat: 35.5171, lng: 138.7518, keys: ['河口湖', '富士山', 'kawaguchiko'] },
+    { name: '日本輕井澤', short: '輕井澤', lat: 36.3489, lng: 138.5970, keys: ['輕井澤', '長野', 'karuizawa'] },
+    { name: '日本日光', short: '日光', lat: 36.7198, lng: 139.6982, keys: ['日光', '鬼怒川', 'nikko'] },
+    { name: '日本金澤', short: '金澤', lat: 36.5613, lng: 136.6562, keys: ['金澤', '北陸', 'kanazawa'] },
+    { name: '日本高山', short: '高山', lat: 36.1461, lng: 137.2522, keys: ['高山', '白川鄉', '合掌村', '飛驒', 'takayama'] },
+    { name: '日本富山', short: '富山', lat: 36.6959, lng: 137.2137, keys: ['富山', '立山黑部', '黑部立山', 'toyama'] },
+    { name: '日本廣島', short: '廣島', lat: 34.3853, lng: 132.4553, keys: ['廣島', '宮島', '尾道', 'hiroshima'] },
+    { name: '日本岡山', short: '岡山', lat: 34.6551, lng: 133.9195, keys: ['岡山', '倉敷', 'okayama'] },
+    { name: '日本高松', short: '高松', lat: 34.3428, lng: 134.0466, keys: ['高松', '四國', '香川', '小豆島', 'takamatsu'] },
+    { name: '日本松山', short: '松山', lat: 33.8392, lng: 132.7657, keys: ['松山', '道後溫泉', '愛媛', 'matsuyama'] },
 
-    // 🇰🇷 韓國
-    { keywords: ['首爾', 'seoul', '韓國', '明洞', '弘大'], name: '首爾', lat: 37.5665, lng: 126.9780 },
-    { keywords: ['釜山', 'busan', '海雲台'], name: '釜山', lat: 35.1796, lng: 129.0756 },
-    { keywords: ['濟州', 'jeju'], name: '濟州島', lat: 33.4996, lng: 126.5312 },
-    { keywords: ['大邱', 'daegu'], name: '大邱', lat: 35.8714, lng: 128.6014 },
+    // 🇰🇷 韓國與 🇭🇰🇲🇴🇸🇬🇹🇭🇻🇳🇲🇾🇮🇩🇵🇭 亞洲熱門
+    { name: '韓國首爾', short: '首爾', lat: 37.5665, lng: 126.9780, keys: ['首爾', '明洞', '弘大', '江南', 'seoul'] },
+    { name: '韓國釜山', short: '釜山', lat: 35.1796, lng: 129.0756, keys: ['釜山', '海雲台', 'busan'] },
+    { name: '韓國濟州島', short: '濟州島', lat: 33.4996, lng: 126.5312, keys: ['濟州島', '濟州', 'jeju'] },
+    { name: '韓國大邱', short: '大邱', lat: 35.8714, lng: 128.6014, keys: ['大邱', 'daegu'] },
+    { name: '香港', short: '香港', lat: 22.3193, lng: 114.1694, keys: ['香港', 'hong kong'] },
+    { name: '澳門', short: '澳門', lat: 22.1987, lng: 113.5439, keys: ['澳門', 'macau'] },
+    { name: '新加坡', short: '新加坡', lat: 1.3521, lng: 103.8198, keys: ['新加坡', '聖淘沙', 'singapore'] },
+    { name: '泰國曼谷', short: '曼谷', lat: 13.7563, lng: 100.5018, keys: ['曼谷', '泰國', 'bangkok'] },
+    { name: '泰國清邁', short: '清邁', lat: 18.7883, lng: 98.9853, keys: ['清邁', 'chiang mai'] },
+    { name: '泰國普吉島', short: '普吉島', lat: 7.8804, lng: 98.3923, keys: ['普吉島', '普吉', 'phuket'] },
+    { name: '越南河內', short: '河內', lat: 21.0285, lng: 105.8542, keys: ['河內', '下龍灣', 'hanoi'] },
+    { name: '越南胡志明市', short: '胡志明', lat: 10.8231, lng: 106.6297, keys: ['胡志明', '西貢', 'ho chi minh'] },
+    { name: '越南峴港', short: '峴港', lat: 16.0544, lng: 108.2022, keys: ['峴港', '會安', 'da nang'] },
+    { name: '越南富國島', short: '富國島', lat: 10.2899, lng: 103.9840, keys: ['富國島', 'phu quoc'] },
+    { name: '馬來西亞吉隆坡', short: '吉隆坡', lat: 3.1390, lng: 101.6869, keys: ['吉隆坡', '馬來西亞', 'kuala lumpur'] },
+    { name: '馬來西亞檳城', short: '檳城', lat: 5.4141, lng: 100.3288, keys: ['檳城', 'penang'] },
+    { name: '馬來西亞沙巴', short: '沙巴', lat: 5.9804, lng: 116.0735, keys: ['亞庇', '沙巴', 'sabah'] },
+    { name: '印尼峇里島', short: '峇里島', lat: -8.4095, lng: 115.1889, keys: ['峇里島', '巴厘島', 'bali'] },
+    { name: '菲律賓宿霧', short: '宿霧', lat: 10.3157, lng: 123.8854, keys: ['宿霧', 'cebu'] },
+    { name: '菲律賓長灘島', short: '長灘島', lat: 11.9674, lng: 121.9248, keys: ['長灘島', 'boracay'] },
 
-    // 🌏 亞洲與東南亞
-    { keywords: ['香港', 'hong kong'], name: '香港', lat: 22.3193, lng: 114.1694 },
-    { keywords: ['澳門', 'macau'], name: '澳門', lat: 22.1987, lng: 113.5439 },
-    { keywords: ['曼谷', 'bangkok', '泰國'], name: '曼谷', lat: 13.7563, lng: 100.5018 },
-    { keywords: ['清邁', 'chiang mai'], name: '清邁', lat: 18.7883, lng: 98.9853 },
-    { keywords: ['普吉', 'phuket'], name: '普吉島', lat: 7.8804, lng: 98.3923 },
-    { keywords: ['河內', 'hanoi', '下龍灣'], name: '河內', lat: 21.0285, lng: 105.8542 },
-    { keywords: ['胡志明', '西貢', 'ho chi minh'], name: '胡志明市', lat: 10.8231, lng: 106.6297 },
-    { keywords: ['峴港', '會安', 'da nang'], name: '峴港', lat: 16.0544, lng: 108.2022 },
-    { keywords: ['富國島', 'phu quoc'], name: '富國島', lat: 10.2899, lng: 103.9840 },
-    { keywords: ['新加坡', 'singapore'], name: '新加坡', lat: 1.3521, lng: 103.8198 },
-    { keywords: ['吉隆坡', 'kuala lumpur', '馬來西亞'], name: '吉隆坡', lat: 3.1390, lng: 101.6869 },
-    { keywords: ['峇里島', '巴厘島', 'bali'], name: '峇里島', lat: -8.4095, lng: 115.1889 },
-    { keywords: ['宿霧', 'cebu', '長灘島'], name: '宿霧', lat: 10.3157, lng: 123.8854 },
-    { keywords: ['上海', 'shanghai'], name: '上海', lat: 31.2304, lng: 121.4737 },
-    { keywords: ['北京', 'beijing'], name: '北京', lat: 39.9042, lng: 116.4074 },
-
-    // 🌍 歐美與紐澳
-    { keywords: ['倫敦', 'london', '英國'], name: '倫敦', lat: 51.5074, lng: -0.1278 },
-    { keywords: ['巴黎', 'paris', '法國'], name: '巴黎', lat: 48.8566, lng: 2.3522 },
-    { keywords: ['羅馬', 'rome', '義大利'], name: '羅馬', lat: 41.9028, lng: 12.4964 },
-    { keywords: ['米蘭', 'milan'], name: '米蘭', lat: 45.4642, lng: 9.1900 },
-    { keywords: ['威尼斯', 'venice'], name: '威尼斯', lat: 45.4408, lng: 12.3155 },
-    { keywords: ['蘇黎世', '瑞士', 'zurich', '少女峰'], name: '蘇黎世', lat: 47.3769, lng: 8.5417 },
-    { keywords: ['慕尼黑', 'munich', '德國'], name: '慕尼黑', lat: 48.1351, lng: 11.5820 },
-    { keywords: ['維也納', 'vienna', '奧地利'], name: '維也納', lat: 48.2082, lng: 16.3738 },
-    { keywords: ['布拉格', 'prague', '捷克'], name: '布拉格', lat: 50.0755, lng: 14.4378 },
-    { keywords: ['阿姆斯特丹', 'amsterdam', '荷蘭'], name: '阿姆斯特丹', lat: 52.3676, lng: 4.9041 },
-    { keywords: ['巴塞隆納', 'barcelona', '西班牙'], name: '巴塞隆納', lat: 41.3874, lng: 2.1686 },
-    { keywords: ['紐約', 'new york'], name: '紐約', lat: 40.7128, lng: -74.0060 },
-    { keywords: ['洛杉磯', 'los angeles'], name: '洛杉磯', lat: 34.0522, lng: -118.2437 },
-    { keywords: ['舊金山', 'san francisco'], name: '舊金山', lat: 37.7749, lng: -122.4194 },
-    { keywords: ['溫哥華', 'vancouver', '加拿大'], name: '溫哥華', lat: 49.2827, lng: -123.1207 },
-    { keywords: ['雪梨', '悉尼', 'sydney', '澳洲'], name: '雪梨', lat: -33.8688, lng: 151.2093 },
-    { keywords: ['墨爾本', 'melbourne'], name: '墨爾本', lat: -37.8136, lng: 144.9631 },
-    { keywords: ['奧克蘭', 'auckland', '紐西蘭'], name: '奧克蘭', lat: -36.8485, lng: 174.7633 }
+    // 🌍 歐美紐澳熱門
+    { name: '澳洲雪梨', short: '雪梨', lat: -33.8688, lng: 151.2093, keys: ['雪梨', '悉尼', 'sydney'] },
+    { name: '澳洲墨爾本', short: '墨爾本', lat: -37.8136, lng: 144.9631, keys: ['墨爾本', 'melbourne'] },
+    { name: '紐西蘭奧克蘭', short: '奧克蘭', lat: -36.8485, lng: 174.7633, keys: ['奧克蘭', '紐西蘭', 'auckland'] },
+    { name: '紐西蘭皇后鎮', short: '皇后鎮', lat: -45.0312, lng: 168.6626, keys: ['皇后鎮', 'queenstown'] },
+    { name: '英國倫敦', short: '倫敦', lat: 51.5074, lng: -0.1278, keys: ['倫敦', '英國', 'london'] },
+    { name: '法國巴黎', short: '巴黎', lat: 48.8566, lng: 2.3522, keys: ['巴黎', '法國', 'paris'] },
+    { name: '義大利羅馬', short: '羅馬', lat: 41.9028, lng: 12.4964, keys: ['羅馬', '義大利', 'rome'] },
+    { name: '義大利米蘭', short: '米蘭', lat: 45.4642, lng: 9.1900, keys: ['米蘭', 'milan'] },
+    { name: '義大利威尼斯', short: '威尼斯', lat: 45.4408, lng: 12.3155, keys: ['威尼斯', 'venice'] },
+    { name: '瑞士蘇黎世', short: '蘇黎世', lat: 47.3769, lng: 8.5417, keys: ['蘇黎世', '瑞士', 'zurich'] },
+    { name: '瑞士因特拉肯', short: '因特拉肯', lat: 46.6863, lng: 7.8632, keys: ['因特拉肯', '少女峰', 'interlaken'] },
+    { name: '瑞士策馬特', short: '策馬特', lat: 46.0207, lng: 7.7491, keys: ['策馬特', '馬特洪峰', 'zermatt'] },
+    { name: '德國慕尼黑', short: '慕尼黑', lat: 48.1351, lng: 11.5820, keys: ['慕尼黑', '德國', 'munich'] },
+    { name: '奧地利維也納', short: '維也納', lat: 48.2082, lng: 16.3738, keys: ['維也納', '奧地利', 'vienna'] },
+    { name: '捷克布拉格', short: '布拉格', lat: 50.0755, lng: 14.4378, keys: ['布拉格', '捷克', 'prague'] },
+    { name: '西班牙巴塞隆納', short: '巴塞隆納', lat: 41.3874, lng: 2.1686, keys: ['巴塞隆納', '西班牙', 'barcelona'] },
+    { name: '荷蘭阿姆斯特丹', short: '阿姆斯特丹', lat: 52.3676, lng: 4.9041, keys: ['阿姆斯特丹', '荷蘭', 'amsterdam'] },
+    { name: '冰島雷克雅維克', short: '雷克雅維克', lat: 64.1466, lng: -21.9426, keys: ['雷克雅維克', '冰島', 'reykjavik'] },
+    { name: '美國紐約', short: '紐約', lat: 40.7128, lng: -74.0060, keys: ['紐約', 'new york'] },
+    { name: '美國洛杉磯', short: '洛杉磯', lat: 34.0522, lng: -118.2437, keys: ['洛杉磯', 'los angeles'] },
+    { name: '美國舊金山', short: '舊金山', lat: 37.7749, lng: -122.4194, keys: ['舊金山', 'san francisco'] },
+    { name: '美國夏威夷', short: '夏威夷', lat: 21.3069, lng: -157.8583, keys: ['夏威夷', '檀香山', 'hawaii', 'honolulu'] },
+    { name: '加拿大溫哥華', short: '溫哥華', lat: 49.2827, lng: -123.1207, keys: ['溫哥華', 'vancouver'] },
+    { name: '土耳其伊斯坦堡', short: '伊斯坦堡', lat: 41.0082, lng: 28.9784, keys: ['伊斯坦堡', '土耳其', 'istanbul'] },
+    { name: '杜拜', short: '杜拜', lat: 25.2048, lng: 55.2708, keys: ['杜拜', 'dubai'] }
   ];
 
+  function matchPresetLocation(rawStr) {
+    const q = String(rawStr || '').trim().toLowerCase();
+    if (!q) return null;
+    let best = null;
+    let bestLen = 0;
+    for (const loc of PRESET_LOCATIONS) {
+      for (const kw of loc.keys) {
+        const kLow = kw.toLowerCase();
+        if (q.includes(kLow) && kLow.length > bestLen) {
+          best = loc;
+          bestLen = kLow.length;
+        }
+      }
+    }
+    return best;
+  }
+
   // ==========================================================================
-  // 3. 天氣代碼解讀、穿搭智慧引擎與日期工具
+  // 3. 氣象解讀、穿搭分析、時區計算與排版工具函式
   // ==========================================================================
   function esc(str) {
     if (str === null || str === undefined) return '';
@@ -170,355 +195,349 @@
       .replace(/'/g, '&#39;');
   }
 
-  function decodeWeather(code, isDay = 1) {
+  /**
+   * 依 WMO 氣象代碼與日夜狀態轉換為圖示、中文說明與天空主題
+   */
+  function getWmoInfo(code, isDay = 1) {
     const c = Number(code);
     const night = isDay === 0;
     if (c === 0) {
-      return { icon: night ? '🌙' : '☀️', text: night ? '晴朗夜空' : '晴朗無雲', theme: night ? 'night' : 'sunny' };
+      return { icon: night ? '🌙' : '☀️', desc: night ? '晴朗夜空' : '晴朗無雲', theme: night ? 'night' : 'sunny' };
     }
     if (c === 1) {
-      return { icon: night ? '🌙' : '🌤️', text: night ? '大致晴朗' : '晴時少雲', theme: night ? 'night' : 'sunny' };
+      return { icon: night ? '🌙' : '🌤️', desc: night ? '微雲晴夜' : '晴時多雲', theme: night ? 'night' : 'sunny' };
     }
     if (c === 2) {
-      return { icon: night ? '☁️' : '⛅', text: '多雲時晴', theme: night ? 'night' : 'cloudy' };
+      return { icon: night ? '☁️' : '⛅', desc: '局部多雲', theme: night ? 'night' : 'cloudy' };
     }
     if (c === 3) {
-      return { icon: '☁️', text: '陰天多雲', theme: night ? 'night' : 'cloudy' };
+      return { icon: '☁️', desc: '陰天多雲', theme: night ? 'night' : 'cloudy' };
     }
     if (c === 45 || c === 48) {
-      return { icon: '🌫️', text: '起霧微濛', theme: 'cloudy' };
+      return { icon: '🌫️', desc: '有霧能見度低', theme: 'cloudy' };
     }
     if ([51, 53, 55, 56, 57].includes(c)) {
-      return { icon: '🌦️', text: '細雨毛毛', theme: 'rain' };
+      return { icon: '🌦️', desc: '毛毛細雨', theme: 'rain' };
     }
     if ([61, 63, 65, 66, 67, 80, 81, 82].includes(c)) {
-      return { icon: '🌧️', text: c >= 65 || c >= 81 ? '陣雨偏大' : '陰有陣雨', theme: 'rain' };
+      return { icon: '🌧️', desc: c >= 65 || c >= 81 ? '陣雨偏大' : '陰有陣雨', theme: 'rain' };
     }
     if ([71, 73, 75, 77, 85, 86].includes(c)) {
-      return { icon: c === 75 || c === 86 ? '❄️' : '🌨️', text: c === 75 || c === 86 ? '明顯降雪' : '細雪陣雪', theme: 'snow' };
+      return { icon: c >= 75 || c === 86 ? '❄️' : '🌨️', desc: c >= 75 || c === 86 ? '降雪紛飛' : '短暫陣雪', theme: 'snow' };
     }
     if ([95, 96, 99].includes(c)) {
-      return { icon: '⛈️', text: '雷陣雨', theme: 'rain' };
+      return { icon: '⛈️', desc: '雷陣雨', theme: 'rain' };
     }
-    return { icon: '🌥️', text: '多雲', theme: night ? 'night' : 'cloudy' };
+    return { icon: night ? '☁️' : '⛅', desc: '多雲', theme: night ? 'night' : 'cloudy' };
   }
 
+  /**
+   * 依高／低溫回傳 Apple Weather 風格漸層彩條
+   */
   function getTempGradient(min, max) {
     const stopColor = (t) => {
-      if (t <= -3) return '#93c5fd';
-      if (t <= 4) return '#38bdf8';
-      if (t <= 10) return '#34d399';
-      if (t <= 18) return '#facc15';
-      if (t <= 24) return '#fb923c';
-      return '#f43f5e';
+      if (t <= -3) return '#93c5fd'; // 冰藍
+      if (t <= 4) return '#38bdf8';  // 天藍
+      if (t <= 10) return '#34d399'; // 清綠
+      if (t <= 18) return '#facc15'; // 暖黃
+      if (t <= 24) return '#fb923c'; // 暖橘
+      return '#f43f5e';              // 炎紅
     };
     return `linear-gradient(90deg, ${stopColor(min)}, ${stopColor(max)})`;
   }
 
-  function getUvMeta(uv) {
-    const v = Math.round(Number(uv) || 0);
-    if (v <= 0) return { val: 0, label: '極低', pct: 6 };
-    if (v <= 2) return { val: v, label: '低量級', pct: Math.max(14, v * 9) };
-    if (v <= 5) return { val: v, label: '中量級', pct: v * 10 };
-    if (v <= 7) return { val: v, label: '高量級', pct: v * 10 };
-    if (v <= 10) return { val: v, label: '過量級', pct: Math.min(95, v * 9.5) };
-    return { val: v, label: '危險級', pct: 100 };
+  function getUvMeta(uvRaw) {
+    const val = Math.round(Number(uvRaw) || 0);
+    let label = '低量';
+    if (val >= 11) label = '危險';
+    else if (val >= 8) label = '過量';
+    else if (val >= 6) label = '高量';
+    else if (val >= 3) label = '中量';
+    const pct = Math.min(100, Math.max(8, Math.round((val / 11) * 100)));
+    return { val, label, pct };
   }
 
   function getHumidityNote(h) {
-    if (h >= 82) return '空氣偏濕，留意防潮防滑';
-    if (h >= 65) return '濕度適中，體感舒服';
-    if (h >= 45) return '乾爽宜人，適合戶外活動';
-    return '空氣偏乾，記得補水與保濕';
+    const n = Number(h) || 0;
+    if (n <= 40) return '空氣偏乾，記得補水與護唇';
+    if (n <= 65) return '乾爽舒適，體感怡人';
+    if (n <= 80) return '濕度稍高，微帶濕氣';
+    return '空氣潮濕，注意防潮防雨';
   }
 
   function getWindNote(w) {
-    if (w >= 32) return '陣風明顯偏強，注意防風';
-    if (w >= 20) return '風勢較大，建議穿防風外套';
-    if (w >= 10) return '微風吹拂，體感舒爽';
-    return '微風平緩，幾乎無風';
+    const n = Number(w) || 0;
+    if (n < 10) return '微風輕拂，幾乎無風感';
+    if (n < 20) return '和風吹拂，體感略涼';
+    if (n < 32) return '陣風偏強，留意防風保暖';
+    return '強風明顯，撐傘與戶外留意安全';
   }
 
   /**
-   * 依據當日實測與預報自動生成 3 條實戰穿搭／出門裝備建議
+   * 智慧穿搭與出門裝備建議分析引擎
    */
-  function buildOutfitTips(curTemp, feelsLike, high, low, maxPop, maxUv, wind, weatherCode) {
+  function buildOutfitTips({ temp, feelsLike, high, low, maxPop, uv, wind, weatherCode }) {
     const tips = [];
-    const diff = Math.round(high - low);
-    const code = Number(weatherCode);
-    const isSnow = [71, 73, 75, 77, 85, 86].includes(code);
+    const diff = high - low;
+    const isSnow = [71, 73, 75, 77, 85, 86].includes(Number(weatherCode));
 
-    if (isSnow || curTemp <= 1) {
-      tips.push('🧤 氣溫寒冷，建議羽絨衣＋防風手套與保暖鞋');
-    } else if (curTemp <= 10) {
-      tips.push(`🧥 氣溫偏涼（體感 ${Math.round(feelsLike)}°C），建議保暖外套＋圍巾`);
-    } else if (curTemp <= 17) {
-      tips.push('🧥 涼爽舒適，長袖搭配輕薄防風外套剛剛好');
-    } else if (curTemp <= 25) {
-      tips.push('👕 氣候宜人，短袖或薄長袖配輕便薄外套');
+    if (isSnow || feelsLike <= 2) {
+      tips.push('🧤 體感寒冷，務必穿防風羽絨衣、戴毛帽與手套');
+    } else if (feelsLike <= 10) {
+      tips.push('🧥 氣溫偏冷，建議保暖外套配毛衣或發熱衣');
+    } else if (feelsLike <= 17) {
+      tips.push('🧶 涼爽宜人，建議長袖搭配薄風衣或針織外套');
+    } else if (feelsLike <= 25) {
+      tips.push('👕 氣候舒適，短袖配薄襯衫或防曬小外套剛剛好');
     } else {
-      tips.push('🥵 天氣偏熱，建議透氣短袖並隨時補充水分');
+      tips.push('🩳 天氣偏熱，建議透氣輕便衣物並隨時補充水分');
     }
 
     if (diff >= 8) {
-      tips.push(`🌡️ 日夜溫差達 ${diff}°C，建議採洋蔥式穿法`);
+      tips.push(`🌡️ 日夜溫差達 ${diff}°C，採洋蔥式穿法最實用`);
     }
-
     if (isSnow) {
-      tips.push('🥾 留意路面濕滑或結冰，行走與自駕請放慢速度');
+      tips.push('🥾 路面可能濕滑結冰，建議穿防水防滑鞋');
     } else if (maxPop >= 50) {
-      tips.push(`☂️ 今日降雨機率 ${maxPop}%，出門必備折疊傘或防潑水外套`);
+      tips.push(`☂️ 降雨機率 ${maxPop}%，記得攜帶折疊傘或防潑水外套`);
     } else if (maxPop >= 30) {
-      tips.push(`🌂 有局部短暫雨機會（${maxPop}%），可備輕便雨具`);
-    } else {
-      tips.push('☀️ 降雨機率低，非常適合安排戶外景點');
+      tips.push(`🌦️ 降雨機率 ${maxPop}%，包包可放把輕便雨傘備用`);
     }
-
-    if (maxUv >= 6 && tips.length < 4) {
-      tips.push(`🕶️ 紫外線偏強 (UV ${Math.round(maxUv)})，記得防曬與墨鏡`);
-    } else if (wind >= 22 && tips.length < 4) {
-      tips.push('💨 風勢偏大，體感會比實際溫度更涼一些');
+    if (uv >= 6) {
+      tips.push(`🕶️ 紫外線強 (UV ${Math.round(uv)})，記得擦防曬與戴墨鏡`);
+    } else if (wind >= 25) {
+      tips.push('💨 風勢偏大，體感會比實際溫度更低');
     }
-
+    if (tips.length < 2 && maxPop < 30 && !isSnow) {
+      tips.push('✨ 今日降雨機率低，很適合安排戶外散步行程');
+    }
     return tips.slice(0, 3);
   }
 
   /**
-   * 格式化目的地當地時間與和台灣的時差（UTC+8）
+   * 格式化當地即時時間與台灣 (UTC+8) 時差
    */
   function formatLocalTimeInfo(timezone, utcOffsetSec) {
     try {
       const now = new Date();
-      const timeStr = new Intl.DateTimeFormat('zh-TW', {
-        timeZone: timezone || 'Asia/Taipei',
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: false
-      }).format(now);
+      let timeStr = '';
+      if (timezone) {
+        timeStr = new Intl.DateTimeFormat('zh-TW', {
+          timeZone: timezone,
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false
+        }).format(now);
+      } else if (typeof utcOffsetSec === 'number') {
+        const localMs = now.getTime() + now.getTimezoneOffset() * 60000 + utcOffsetSec * 1000;
+        const d = new Date(localMs);
+        timeStr = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+      }
+      if (!timeStr) return '';
 
-      const twOffsetSec = 8 * 3600;
-      if (typeof utcOffsetSec === 'number' && !isNaN(utcOffsetSec)) {
-        const diffHours = (utcOffsetSec - twOffsetSec) / 3600;
-        if (Math.abs(diffHours) < 0.1) {
+      if (typeof utcOffsetSec === 'number') {
+        const diffHours = (utcOffsetSec - 28800) / 3600;
+        if (Math.abs(diffHours) < 0.01) {
           return `當地 ${timeStr}（與台灣同步）`;
         }
-        const absStr = Number.isInteger(Math.abs(diffHours)) ? Math.abs(diffHours) : Math.abs(diffHours).toFixed(1);
+        const absH = Number.isInteger(Math.abs(diffHours))
+          ? String(Math.abs(diffHours))
+          : Math.abs(diffHours).toFixed(1);
         return diffHours > 0
-          ? `當地 ${timeStr}（快台灣 ${absStr} 小時）`
-          : `當地 ${timeStr}（慢台灣 ${absStr} 小時）`;
+          ? `當地 ${timeStr}（快台灣 ${absH} 小時）`
+          : `當地 ${timeStr}（慢台灣 ${absH} 小時）`;
       }
-      return `當地 ${timeStr}`;
+      return `當地時間 ${timeStr}`;
     } catch (e) {
       return '';
     }
   }
 
-  function extractTimeHHMM(isoStr) {
-    if (!isoStr) return '--:--';
-    const m = String(isoStr).match(/T(\d{2}:\d{2})/);
-    return m ? m[1] : '--:--';
-  }
-
-  function calcSunProgress(sunriseIso, sunsetIso, timezone) {
-    try {
-      const sr = extractTimeHHMM(sunriseIso);
-      const ss = extractTimeHHMM(sunsetIso);
-      if (sr === '--:--' || ss === '--:--') return 0.5;
-      const toMin = (hhmm) => {
-        const [h, m] = hhmm.split(':').map(Number);
-        return h * 60 + m;
-      };
-      const nowStr = new Intl.DateTimeFormat('en-GB', {
-        timeZone: timezone || 'Asia/Taipei',
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: false
-      }).format(new Date());
-      const curM = toMin(nowStr);
-      const srM = toMin(sr);
-      const ssM = toMin(ss);
-      if (curM <= srM) return 0.04;
-      if (curM >= ssM) return 0.96;
-      return Math.min(0.96, Math.max(0.04, (curM - srM) / Math.max(1, ssM - srM)));
-    } catch (e) {
-      return 0.5;
-    }
-  }
-
   /**
-   * 判斷某個預報日期（YYYY-MM-DD）是否落在行程內，回傳 "Day X"
+   * 檢查 14 天預報的日期是否剛好落在目前行程天數內 -> 產生 Day 1 ~ Day N 徽章
    */
-  function getTripDayBadge(isoDateStr) {
+  function getTripDayBadge(isoDate) {
     const startStr = state.vm?.tripData?.startDate;
     const totalDays = Array.isArray(state.vm?.tripData?.itinerary) ? state.vm.tripData.itinerary.length : 0;
-    if (!startStr || !isoDateStr || totalDays <= 0) return '';
-    const parseLocal = (s) => {
-      const m = String(s).match(/(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
-      if (!m) return null;
-      return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime();
-    };
-    const tStart = parseLocal(startStr);
-    const tCur = parseLocal(isoDateStr);
-    if (tStart === null || tCur === null) return '';
-    const diff = Math.round((tCur - tStart) / 86400000) + 1;
-    if (diff >= 1 && diff <= totalDays) return `Day ${diff}`;
+    if (!startStr || !isoDate || totalDays <= 0) return '';
+
+    const sParts = String(startStr).split(/[-/]/).map(Number);
+    const tParts = String(isoDate).split(/[-/]/).map(Number);
+    if (sParts.length < 3 || tParts.length < 3) return '';
+
+    const startMs = new Date(sParts[0], sParts[1] - 1, sParts[2]).getTime();
+    const targetMs = new Date(tParts[0], tParts[1] - 1, tParts[2]).getTime();
+    const diff = Math.round((targetMs - startMs) / 86400000) + 1;
+
+    if (diff >= 1 && diff <= totalDays) {
+      return `Day ${diff}`;
+    }
     return '';
   }
 
+  function extractHHMM(isoStr) {
+    if (!isoStr) return '--:--';
+    const parts = String(isoStr).split('T');
+    return parts[1] ? parts[1].slice(0, 5) : '--:--';
+  }
+
+  function calcSunProgress(curIso, riseIso, setIso) {
+    const toMin = (s) => {
+      const hm = extractHHMM(s);
+      const [h, m] = hm.split(':').map(Number);
+      return (isNaN(h) || isNaN(m)) ? null : h * 60 + m;
+    };
+    const cur = toMin(curIso);
+    const rise = toMin(riseIso);
+    const set = toMin(setIso);
+    if (cur === null || rise === null || set === null || set <= rise) return 0.5;
+    if (cur <= rise) return 0.04;
+    if (cur >= set) return 0.96;
+    return Math.min(0.96, Math.max(0.04, (cur - rise) / (set - rise)));
+  }
+
   // ==========================================================================
-  // 4. 地理座標解析 ＋ Open-Meteo 免費氣象 API 串接
+  // 4. Open-Meteo 免費地理搜尋與 14 天氣象預報 API（完全免 API Key）
   // ==========================================================================
-  function matchPresetLocation(query) {
-    const raw = String(query || '').trim().toLowerCase();
-    if (!raw) return null;
-    for (const loc of PRESET_LOCATIONS) {
-      if (loc.keywords.some(kw => raw.includes(kw.toLowerCase()))) {
-        return {
-          name: loc.name,
-          short: loc.name.length > 4 ? loc.name.slice(0, 4) : loc.name,
-          lat: loc.lat,
-          lng: loc.lng
-        };
+  async function geocodeSearch(query, count = 5) {
+    const q = String(query || '').trim();
+    if (!q) return [];
+    try {
+      const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q)}&count=${count}&language=zh&format=json`;
+      const res = await fetch(url);
+      if (!res.ok) return [];
+      const data = await res.json();
+      const list = Array.isArray(data?.results) ? data.results : [];
+      return list.map(r => ({
+        name: r.name || q,
+        admin: [r.admin1, r.country].filter(Boolean).join(' · '),
+        lat: r.latitude,
+        lng: r.longitude
+      }));
+    } catch (e) {
+      return [];
+    }
+  }
+
+  async function fetchCityWeather(city, forceRefresh = false) {
+    if (!city || typeof city.lat !== 'number' || typeof city.lng !== 'number') {
+      throw new Error('缺少有效經緯度座標');
+    }
+    const cacheKey = `${Number(city.lat).toFixed(3)},${Number(city.lng).toFixed(3)}`;
+    if (!forceRefresh && state.weatherCache.has(cacheKey)) {
+      const entry = state.weatherCache.get(cacheKey);
+      if (Date.now() - entry.ts < CACHE_TTL_MS) {
+        return entry.data;
       }
     }
-    return null;
-  }
 
-  async function geocodeSearch(query, count = 5) {
-    const raw = String(query || '').trim();
-    if (!raw) return [];
+    const params = new URLSearchParams({
+      latitude: String(city.lat),
+      longitude: String(city.lng),
+      current: 'temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m',
+      hourly: 'temperature_2m,precipitation_probability,weather_code,is_day,uv_index',
+      daily: 'weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,precipitation_probability_max,wind_speed_10m_max',
+      timezone: 'auto',
+      forecast_days: '14'
+    });
 
-    // 建立候選查詢詞（處理像「日本東北・仙台」「日本東京自由行」等複合寫法）
-    const cleaned = raw
-      .replace(/(自由行|旅遊|之旅|行程|自駕|\d+日|\d+天)/g, ' ')
-      .trim();
-    const tokens = cleaned
-      .split(/[\s\/／、,，・·\-—–+＋|｜]+/)
-      .map(s => s.trim())
-      .filter(Boolean);
+    const res = await fetch(`https://api.open-meteo.com/v1/forecast?${params.toString()}`);
+    if (!res.ok) throw new Error('氣象 API 回應異常');
+    const json = await res.json();
 
-    const tryNames = [raw];
-    if (cleaned && cleaned !== raw) tryNames.push(cleaned);
-    // 從後半段往往是更精準的城市名（如「日本 仙台」➔「仙台」）
-    for (let i = tokens.length - 1; i >= 0; i--) {
-      if (!tryNames.includes(tokens[i])) tryNames.push(tokens[i]);
-    }
-    // 嘗試剝除常見國名前綴（如「日本東京」➔「東京」）
-    const stripped = cleaned.replace(/^(日本|韓國|台灣|臺灣|泰國|越南|美國|英國|法國|德國|義大利|瑞士|澳洲|紐西蘭)/, '').trim();
-    if (stripped.length >= 2 && !tryNames.includes(stripped)) {
-      tryNames.push(stripped);
-    }
+    const cur = json.current || {};
+    const hourlyRaw = json.hourly || {};
+    const dailyRaw = json.daily || {};
 
-    for (const q of tryNames) {
-      try {
-        const res = await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q)}&count=${count}&language=zh&format=json`);
-        if (!res.ok) continue;
-        const data = await res.json();
-        if (Array.isArray(data?.results) && data.results.length > 0) {
-          return data.results.map(r => ({
-            name: r.name || q,
-            admin: [r.country, r.admin1].filter(Boolean).join(' · '),
-            lat: r.latitude,
-            lng: r.longitude
-          }));
-        }
-      } catch (e) {}
-    }
-    return [];
-  }
+    const curIsDay = cur.is_day !== undefined ? cur.is_day : 1;
+    const curWmo = getWmoInfo(cur.weather_code, curIsDay);
+    const temp = Math.round(cur.temperature_2m ?? 0);
+    const feelsLike = Math.round(cur.apparent_temperature ?? temp);
+    const humidity = Math.round(cur.relative_humidity_2m ?? 60);
+    const wind = Math.round(cur.wind_speed_10m ?? 0);
 
-  /**
-   * 抓取指定座標的完整即時＋24小時＋14天氣象資料（含 10 分鐘快取）
-   */
-  async function fetchCityWeather(city, forceRefresh = false) {
-    if (!city || city.lat === undefined || city.lng === undefined) return null;
-    const cacheKey = `${Number(city.lat).toFixed(3)},${Number(city.lng).toFixed(3)}`;
-    const cached = state.weatherCache.get(cacheKey);
-    if (!forceRefresh && cached && (Date.now() - cached.ts) < CACHE_TTL_MS) {
-      return cached.data;
-    }
-
-    const url = `https://api.open-meteo.com/v1/forecast?latitude=${encodeURIComponent(city.lat)}&longitude=${encodeURIComponent(city.lng)}` +
-      `&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m` +
-      `&hourly=temperature_2m,precipitation_probability,weather_code,is_day` +
-      `&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,precipitation_probability_max,wind_speed_10m_max` +
-      `&timezone=auto&forecast_days=14`;
-
-    const res = await fetch(url);
-    if (!res.ok) throw new Error('氣象伺服器暫時無法連線');
-    const raw = await res.json();
-    if (!raw || !raw.current || !raw.daily) throw new Error('氣象資料格式不完整');
-
-    const cur = raw.current;
-    const decodedCur = decodeWeather(cur.weather_code, cur.is_day);
-    const todayMax = Math.round(raw.daily.temperature_2m_max?.[0] ?? cur.temperature_2m);
-    const todayMin = Math.round(raw.daily.temperature_2m_min?.[0] ?? cur.temperature_2m);
-    const todayPop = Math.round(raw.daily.precipitation_probability_max?.[0] ?? 0);
-    const todayUv = raw.daily.uv_index_max?.[0] ?? 0;
-    const sunriseIso = raw.daily.sunrise?.[0] || '';
-    const sunsetIso = raw.daily.sunset?.[0] || '';
-
-    // 整理未來 24 小時逐時資料（從目的地當地「現在這個小時」起算）
-    const hourly = [];
-    const hTimes = raw.hourly?.time || [];
+    // 解析未來 24 小時逐時預報
+    const hTimes = Array.isArray(hourlyRaw.time) ? hourlyRaw.time : [];
     const curHourPrefix = String(cur.time || '').slice(0, 13); // "YYYY-MM-DDTHH"
-    let startIdx = hTimes.findIndex(t => String(t).startsWith(curHourPrefix));
-    if (startIdx < 0) startIdx = 0;
+    let startHourIdx = hTimes.findIndex(t => String(t).startsWith(curHourPrefix));
+    if (startHourIdx < 0) startHourIdx = 0;
 
-    for (let i = startIdx; i < Math.min(hTimes.length, startIdx + 24); i++) {
-      const tStr = hTimes[i];
-      const hh = tStr ? tStr.slice(11, 13) : '--';
-      const w = decodeWeather(raw.hourly.weather_code?.[i], raw.hourly.is_day?.[i] ?? 1);
+    const hourly = [];
+    for (let i = 0; i < 24 && (startHourIdx + i) < hTimes.length; i++) {
+      const idx = startHourIdx + i;
+      const tStr = String(hTimes[idx] || '');
+      const hh = tStr.split('T')[1]?.slice(0, 2) || '00';
+      const hIsDay = hourlyRaw.is_day ? hourlyRaw.is_day[idx] : 1;
+      const hWmo = getWmoInfo(hourlyRaw.weather_code?.[idx], hIsDay);
       hourly.push({
-        label: i === startIdx ? '現在' : `${hh}時`,
-        icon: w.icon,
-        pop: Math.round(raw.hourly.precipitation_probability?.[i] ?? 0),
-        temp: Math.round(raw.hourly.temperature_2m?.[i] ?? cur.temperature_2m)
+        label: i === 0 ? '現在' : `${hh}時`,
+        icon: hWmo.icon,
+        pop: Math.round(hourlyRaw.precipitation_probability?.[idx] ?? 0),
+        temp: Math.round(hourlyRaw.temperature_2m?.[idx] ?? temp)
       });
     }
 
-    // 整理 14 天每日預報
-    const weekdays = ['週日', '週一', '週二', '週三', '週四', '週五', '週六'];
-    const daily = [];
-    const dTimes = raw.daily.time || [];
-    for (let i = 0; i < dTimes.length; i++) {
-      const iso = dTimes[i];
-      const parts = iso.split('-').map(Number);
+    const curUv = Math.round(hourlyRaw.uv_index?.[startHourIdx] ?? dailyRaw.uv_index_max?.[0] ?? 0);
+
+    // 解析 14 天每日預報
+    const dTimes = Array.isArray(dailyRaw.time) ? dailyRaw.time : [];
+    const wkNames = ['週日', '週一', '週二', '週三', '週四', '週五', '週六'];
+    const daily = dTimes.map((iso, i) => {
+      const parts = String(iso).split('-').map(Number);
       const dObj = new Date(parts[0], parts[1] - 1, parts[2]);
-      const dw = decodeWeather(raw.daily.weather_code?.[i], 1);
-      daily.push({
+      const mm = String(parts[1]).padStart(2, '0');
+      const dd = String(parts[2]).padStart(2, '0');
+      const dWmo = getWmoInfo(dailyRaw.weather_code?.[i], 1);
+      return {
         iso,
-        dateStr: `${String(parts[1]).padStart(2, '0')}/${String(parts[2]).padStart(2, '0')}`,
-        wk: i === 0 ? '今天' : (i === 1 ? '明天' : weekdays[dObj.getDay()]),
-        icon: dw.icon,
-        desc: dw.text,
-        pop: Math.round(raw.daily.precipitation_probability_max?.[i] ?? 0),
-        min: Math.round(raw.daily.temperature_2m_min?.[i] ?? 0),
-        max: Math.round(raw.daily.temperature_2m_max?.[i] ?? 0),
-        wind: Math.round(raw.daily.wind_speed_10m_max?.[i] ?? 0),
-        uv: Math.round(raw.daily.uv_index_max?.[i] ?? 0),
-        sunrise: extractTimeHHMM(raw.daily.sunrise?.[i]),
-        sunset: extractTimeHHMM(raw.daily.sunset?.[i])
-      });
-    }
+        dateStr: `${mm}/${dd}`,
+        wk: i === 0 ? '今天' : wkNames[dObj.getDay()],
+        icon: dWmo.icon,
+        desc: dWmo.desc,
+        pop: Math.round(dailyRaw.precipitation_probability_max?.[i] ?? 0),
+        min: Math.round(dailyRaw.temperature_2m_min?.[i] ?? temp),
+        max: Math.round(dailyRaw.temperature_2m_max?.[i] ?? temp),
+        wind: Math.round(dailyRaw.wind_speed_10m_max?.[i] ?? 0),
+        uv: Math.round(dailyRaw.uv_index_max?.[i] ?? 0),
+        sunrise: extractHHMM(dailyRaw.sunrise?.[i]),
+        sunset: extractHHMM(dailyRaw.sunset?.[i])
+      };
+    });
+
+    const today = daily[0] || {
+      max: temp,
+      min: temp,
+      pop: 0,
+      sunrise: '06:00',
+      sunset: '18:00'
+    };
 
     const parsed = {
-      timezone: raw.timezone || 'Asia/Taipei',
-      utcOffsetSec: raw.utc_offset_seconds,
-      theme: decodedCur.theme,
-      icon: decodedCur.icon,
-      condition: decodedCur.text,
-      temp: Math.round(cur.temperature_2m),
-      feelsLike: Math.round(cur.apparent_temperature ?? cur.temperature_2m),
-      high: todayMax,
-      low: todayMin,
-      humidity: Math.round(cur.relative_humidity_2m ?? 0),
-      wind: Math.round(cur.wind_speed_10m ?? 0),
-      uv: todayUv,
-      sunrise: extractTimeHHMM(sunriseIso),
-      sunset: extractTimeHHMM(sunsetIso),
-      sunProgress: calcSunProgress(sunriseIso, sunsetIso, raw.timezone),
-      tips: buildOutfitTips(cur.temperature_2m, cur.apparent_temperature ?? cur.temperature_2m, todayMax, todayMin, todayPop, todayUv, cur.wind_speed_10m ?? 0, cur.weather_code),
+      temp,
+      feelsLike,
+      high: today.max,
+      low: today.min,
+      humidity,
+      wind,
+      uv: curUv,
+      icon: curWmo.icon,
+      condition: curWmo.desc,
+      theme: curWmo.theme,
+      timezone: json.timezone || '',
+      utcOffsetSec: typeof json.utc_offset_seconds === 'number' ? json.utc_offset_seconds : null,
+      sunrise: today.sunrise,
+      sunset: today.sunset,
+      sunProgress: calcSunProgress(cur.time, dailyRaw.sunrise?.[0], dailyRaw.sunset?.[0]),
+      tips: buildOutfitTips({
+        temp,
+        feelsLike,
+        high: today.max,
+        low: today.min,
+        maxPop: today.pop,
+        uv: Math.max(curUv, dailyRaw.uv_index_max?.[0] ?? 0),
+        wind,
+        weatherCode: cur.weather_code
+      }),
       hourly,
       daily
     };
@@ -528,10 +547,17 @@
   }
 
   // ==========================================================================
-  // 5. 多城市清單存取（依每趟行程獨立保存於 localStorage）
+  // 5. 多城市清單存取（依每趟行程獨立保存於 localStorage，並與行程設定多目的地聯動）
   // ==========================================================================
   function getTripStorageId() {
     return state.vm?.currentTripId || state.vm?.tripData?.tripName || 'default_trip';
+  }
+
+  function getTripDestSignature() {
+    const destStr = String(state.vm?.tripData?.destination || '').trim();
+    const list = Array.isArray(state.vm?.tripData?.destinations) ? state.vm.tripData.destinations : [];
+    const listSig = list.map(d => `${d.countryCode || ''}:${d.name || ''}:${d.lat ?? ''},${d.lng ?? ''}`).join('|');
+    return `${getTripStorageId()}|${destStr}|${listSig}`;
   }
 
   function loadSavedExtraCities() {
@@ -551,69 +577,136 @@
       const raw = localStorage.getItem(STORAGE_KEY);
       const map = raw ? JSON.parse(raw) : {};
       map[getTripStorageId()] = state.cities
-        .filter(c => !c.isDefault)
+        .filter(c => !c.isDefault && !c.isTripDest)
         .map(c => ({ id: c.id, name: c.name, short: c.short, lat: c.lat, lng: c.lng }));
       localStorage.setItem(STORAGE_KEY, JSON.stringify(map));
     } catch (e) {}
   }
 
   /**
-   * 依行程目的地初始化預設城市，並順便補齊主程式抓不到的頂部天氣膠囊
+   * 依行程設定的多目的地（或舊版單一目的地）初始化城市清單，並同步更新頂部天氣膠囊
    */
-  async function syncDefaultCityForTrip(autoFillHeader = true) {
+  async function syncDefaultCityForTrip(autoFillHeader = true, forceUpdateHeader = false) {
     const dest = String(state.vm?.tripData?.destination || '').trim();
+    const structuredDests = Array.isArray(state.vm?.tripData?.destinations)
+      ? state.vm.tripData.destinations.filter(d => d && d.name)
+      : [];
     const extraCities = loadSavedExtraCities();
-    let defaultCity = null;
+    const tripCities = [];
 
-    if (dest) {
-      const preset = matchPresetLocation(dest);
-      if (preset) {
-        defaultCity = {
-          id: 'default_dest',
-          name: dest.length <= 12 ? dest : preset.name,
-          short: preset.short,
-          lat: preset.lat,
-          lng: preset.lng,
-          isDefault: true
-        };
-      } else {
-        const found = await geocodeSearch(dest, 1);
-        if (found.length > 0) {
-          const top = found[0];
-          defaultCity = {
-            id: 'default_dest',
-            name: dest.length <= 12 ? dest : top.name,
-            short: top.name.length > 4 ? top.name.slice(0, 4) : top.name,
-            lat: top.lat,
-            lng: top.lng,
-            isDefault: true
-          };
+    // 1. 優先讀取 destination-plugin.js 儲存的多目的地清單
+    if (structuredDests.length > 0) {
+      for (let i = 0; i < structuredDests.length; i++) {
+        const d = structuredDests[i];
+        let lat = typeof d.lat === 'number' ? d.lat : null;
+        let lng = typeof d.lng === 'number' ? d.lng : null;
+
+        if (lat === null || lng === null) {
+          const preset = matchPresetLocation(d.name);
+          if (preset) {
+            lat = preset.lat;
+            lng = preset.lng;
+          } else {
+            const found = await geocodeSearch(`${d.countryName || ''} ${d.name}`.trim(), 1);
+            if (found.length > 0) {
+              lat = found[0].lat;
+              lng = found[0].lng;
+            }
+          }
+        }
+
+        if (lat !== null && lng !== null) {
+          const dup = tripCities.some(tc => Math.abs(tc.lat - lat) < 0.04 && Math.abs(tc.lng - lng) < 0.04);
+          if (!dup) {
+            tripCities.push({
+              id: `trip_dest_${i}_${d.name}`,
+              name: d.countryName && d.countryName !== d.name ? `${d.countryName}・${d.name}` : d.name,
+              short: d.name.length > 5 ? d.name.slice(0, 4) : d.name,
+              lat,
+              lng,
+              isDefault: tripCities.length === 0,
+              isTripDest: true
+            });
+          }
         }
       }
     }
 
-    // 若行程沒寫目的地或完全查不到，預設帶入台北並允許使用者在視窗內隨時搜尋
-    if (!defaultCity) {
-      defaultCity = {
+    // 2. 若為舊行程（無 destinations 陣列），解析單一文字目的地（亦支援「日本・東京、仙台」寫法）
+    if (tripCities.length === 0 && dest) {
+      const segments = dest
+        .split(/[、,，／]+/)
+        .map(s => s.replace(/^[^・]+・/, '').trim())
+        .filter(Boolean);
+      const candidates = segments.length > 1 ? segments : [dest];
+
+      for (let i = 0; i < candidates.length; i++) {
+        const q = candidates[i];
+        const preset = matchPresetLocation(q);
+        if (preset) {
+          const dup = tripCities.some(tc => Math.abs(tc.lat - preset.lat) < 0.04 && Math.abs(tc.lng - preset.lng) < 0.04);
+          if (!dup) {
+            tripCities.push({
+              id: i === 0 ? 'default_dest' : `trip_dest_${i}_${preset.name}`,
+              name: (candidates.length === 1 && dest.length <= 14) ? dest : preset.name,
+              short: preset.short,
+              lat: preset.lat,
+              lng: preset.lng,
+              isDefault: tripCities.length === 0,
+              isTripDest: true
+            });
+          }
+        } else {
+          const found = await geocodeSearch(q, 1);
+          if (found.length > 0) {
+            const top = found[0];
+            const dup = tripCities.some(tc => Math.abs(tc.lat - top.lat) < 0.04 && Math.abs(tc.lng - top.lng) < 0.04);
+            if (!dup) {
+              tripCities.push({
+                id: i === 0 ? 'default_dest' : `trip_dest_${i}_${top.name}`,
+                name: (candidates.length === 1 && dest.length <= 14) ? dest : top.name,
+                short: top.name.length > 4 ? top.name.slice(0, 4) : top.name,
+                lat: top.lat,
+                lng: top.lng,
+                isDefault: tripCities.length === 0,
+                isTripDest: true
+              });
+            }
+          }
+        }
+      }
+    }
+
+    // 3. 若行程沒寫目的地或完全查不到，預設帶入台北並允許使用者在視窗內隨時搜尋
+    if (tripCities.length === 0) {
+      tripCities.push({
         id: 'default_dest',
         name: dest || '台北',
         short: '台北',
         lat: 25.0330,
         lng: 121.5654,
-        isDefault: true
-      };
+        isDefault: true,
+        isTripDest: true
+      });
     }
 
-    state.cities = [defaultCity, ...extraCities];
+    // 合併使用者另外於天氣視窗搜尋暫存的城市（自動去重）
+    const dedupExtras = extraCities.filter(ex =>
+      !tripCities.some(tc => Math.abs(tc.lat - ex.lat) < 0.05 && Math.abs(tc.lng - ex.lng) < 0.05)
+    );
+
+    state.cities = [...tripCities, ...dedupExtras];
     if (!state.cities.some(c => c.id === state.activeCityId)) {
-      state.activeCityId = defaultCity.id;
+      state.activeCityId = state.cities[0].id;
     }
+    state.lastDestSynced = getTripDestSignature();
 
-    // 若主程式因為廣域地名（如「日本東北」）抓不到天氣，幫它自動補上頂部小膠囊！
+    // 同步主目的地即時溫度與圖示回頂部天氣膠囊
     if (autoFillHeader && state.vm && state.vm.appState === 'TRIP') {
       try {
-        const w = await fetchCityWeather(defaultCity, false);
-        if (w && state.vm && !state.vm.currentWeather) {
+        const primaryCity = state.cities[0];
+        const w = await fetchCityWeather(primaryCity, false);
+        if (w && state.vm && (forceUpdateHeader || !state.vm.currentWeather)) {
           state.vm.currentWeather = { temp: w.temp, icon: w.icon };
         }
       } catch (e) {}
@@ -1392,12 +1485,11 @@
     state.errorMsg = '';
 
     // 確保城市清單已依目前行程初始化
-    const currentDest = String(state.vm.tripData?.destination || '').trim();
-    if (state.cities.length === 0 || state.lastDestSynced !== `${getTripStorageId()}|${currentDest}`) {
+    const currentSig = getTripDestSignature();
+    if (state.cities.length === 0 || state.lastDestSynced !== currentSig) {
       state.loadingCityId = 'init';
       renderWeatherModal({ resetScroll: true });
-      await syncDefaultCityForTrip(false);
-      state.lastDestSynced = `${getTripStorageId()}|${currentDest}`;
+      await syncDefaultCityForTrip(false, false);
     }
 
     await loadActiveCityWeather(false, true);
@@ -1463,7 +1555,7 @@
           <span>${cw ? cw.icon : '📍'}</span>
           <span>${esc(c.short)}</span>
           ${cw ? `<span class="swp-tnum" style="opacity:0.78;">${cw.temp}°</span>` : ''}
-          ${!c.isDefault ? `<span class="swp-city-del" data-act="remove-city" data-cid="${esc(c.id)}" title="移除此城市">✕</span>` : ''}
+          ${(!c.isDefault && !c.isTripDest) ? `<span class="swp-city-del" data-act="remove-city" data-cid="${esc(c.id)}" title="移除此城市">✕</span>` : ''}
         </button>
       `;
     }).join('');
@@ -1598,7 +1690,7 @@
           ${localTimeStr ? `<div class="swp-local-time">🕒 ${esc(localTimeStr)}</div>` : ''}
           <div class="swp-city-title-row">
             <h2 class="swp-city-name">${esc(city?.name || '目的地')}</h2>
-            ${city?.isDefault ? `<span class="swp-def-tag">行程目的地</span>` : ''}
+            ${(city?.isDefault || city?.isTripDest) ? `<span class="swp-def-tag">${city?.isDefault ? '主目的地' : '行程目的地'}</span>` : ''}
           </div>
           <div class="swp-temp-row">
             <span class="swp-hero-icon">${w.icon}</span>
@@ -1788,7 +1880,7 @@
   }
 
   // ==========================================================================
-  // 10. 彈窗內事件委派（搜尋城市、切換城市、展開單日詳情、強制更新）
+  // 10. 彈窗內事件委派（搜尋城市、切換城市、移除城市、展開單日詳情、強制更新）
   // ==========================================================================
   function handleModalInput(e) {
     if (e.target && e.target.id === 'swp-search-input') {
@@ -1802,7 +1894,6 @@
     const q = state.searchQuery.trim();
     if (!q) return;
 
-    // 1. 若命中防呆常用字典且為單一精準景點（如銀山溫泉、墾丁），先列出選項並同時查全球 API
     state.searchLoading = true;
     state.searchError = '';
     state.searchResults = [];
@@ -1832,7 +1923,7 @@
       return;
     }
 
-    // 若剛好只有 1 筆最精準結果，直接加入並切換過去！
+    // 若剛好只有 1 筆最精準結果，直接加入並切換過去
     if (combined.length === 1) {
       await addCityAndSwitch(combined[0]);
       return;
@@ -1843,7 +1934,6 @@
   }
 
   async function addCityAndSwitch(loc) {
-    // 檢查是否已有相同座標城市
     const existing = state.cities.find(c => Math.abs(c.lat - loc.lat) < 0.05 && Math.abs(c.lng - loc.lng) < 0.05);
     if (existing) {
       state.activeCityId = existing.id;
@@ -1863,7 +1953,8 @@
       short: shortName,
       lat: loc.lat,
       lng: loc.lng,
-      isDefault: false
+      isDefault: false,
+      isTripDest: false
     };
 
     state.cities.push(newCity);
@@ -1896,18 +1987,18 @@
       state.searchError = '';
       renderWeatherModal();
     } else if (act === 'refresh-weather') {
-      loadActiveCityWeather(true);
+      loadActiveCityWeather(true, false);
     } else if (act === 'remove-city') {
       e.stopPropagation();
       const cid = el.getAttribute('data-cid');
-      const idx = state.cities.findIndex(c => c.id === cid && !c.isDefault);
+      const idx = state.cities.findIndex(c => c.id === cid && !c.isDefault && !c.isTripDest);
       if (idx !== -1) {
         const removed = state.cities.splice(idx, 1)[0];
         saveExtraCities();
         if (state.activeCityId === cid) {
           state.activeCityId = state.cities[0]?.id || '';
           state.expandedDayIdx = null;
-          loadActiveCityWeather(false);
+          loadActiveCityWeather(false, true);
         } else {
           renderWeatherModal();
         }
@@ -1933,7 +2024,7 @@
   }
 
   // ==========================================================================
-  // 11. 安全啟動器：無縫攔截原生天氣入口並接管視窗
+  // 11. 安全啟動器：無縫攔截原生天氣入口並與 destination-plugin.js 聯動
   // ==========================================================================
   function findVueProxy() {
     const appEl = document.getElementById('app');
@@ -1981,24 +2072,33 @@
         }
       }, { flush: 'sync' });
 
-      // 切換旅程或修改目的地時，自動同步預設城市並在主程式查不到時補上天氣膠囊
+      // 切換旅程或修改目的地時，自動同步多目的地清單並更新頂部天氣膠囊
       vm.$watch(
-        () => `${vm.appState}|${vm.currentTripId || ''}|${vm.tripData?.destination || ''}`,
+        () => `${vm.appState}|${getTripDestSignature()}`,
         () => {
           if (vm.appState !== 'TRIP') {
             closeWeatherModal();
             return;
           }
-          // 稍候主程式完成原生查詢；若抓不到（例如廣域地名「日本東北」），由外掛接手補齊
           setTimeout(() => {
             if (vm.appState === 'TRIP') {
-              syncDefaultCityForTrip(true);
+              const hasStructured = Array.isArray(vm.tripData?.destinations) && vm.tripData.destinations.length > 0;
+              syncDefaultCityForTrip(true, hasStructured);
             }
-          }, 900);
+          }, 500);
         },
         { immediate: true }
       );
     }
+
+    // 4. 監聽 destination-plugin.js 儲存目的地後的即時聯動事件
+    window.addEventListener('smarttravel:destinations-updated', () => {
+      if (!state.vm || state.vm.appState !== 'TRIP') return;
+      state.activeCityId = '';
+      syncDefaultCityForTrip(true, true).then(() => {
+        if (state.isOpen) loadActiveCityWeather(false, true);
+      });
+    });
   }
 
   function bootstrap() {
