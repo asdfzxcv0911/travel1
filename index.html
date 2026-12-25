@@ -26,61 +26,10 @@
   <meta name="application-name" content="智慧旅遊">
   <meta name="theme-color" content="#e91e63">
   
-  <!-- PWA 圖示與 Manifest 自動生成腳本 (包含超Q飛機與地球) -->
-  <link id="dynamic-favicon" rel="icon" type="image/png" href="">
-  <link id="dynamic-apple-icon" rel="apple-touch-icon" sizes="192x192" href="">
-  <link id="dynamic-manifest" rel="manifest" href="">
-  <script>
-    (function(){
-      var svg = `<svg xmlns='http://www.w3.org/2000/svg' width='192' height='192' viewBox='0 0 192 192'>
-        <rect width='192' height='192' rx='44' fill='#38bdf8'/>
-        <path d='M0 130 Q48 100 96 130 T192 110 L192 192 L0 192 Z' fill='#0ea5e9' opacity='0.4'/>
-        <path d='M0 150 Q60 120 120 150 T192 130 L192 192 L0 192 Z' fill='#0284c7' opacity='0.3'/>
-        <circle cx='96' cy='115' r='45' fill='#bae6fd'/>
-        <path d='M65 100 C65 80, 85 70, 95 90 C105 110, 80 120, 70 110 Z' fill='#6ee7b7'/>
-        <path d='M105 100 C115 80, 135 90, 130 110 C125 130, 100 120, 105 100 Z' fill='#6ee7b7'/>
-        <path d='M85 135 C80 125, 95 120, 105 130 C110 140, 90 145, 85 135 Z' fill='#6ee7b7'/>
-        <circle cx='82' cy='112' r='4.5' fill='#0f172a'/>
-        <circle cx='110' cy='112' r='4.5' fill='#0f172a'/>
-        <circle cx='80.5' cy='110.5' r='1.5' fill='#ffffff'/>
-        <circle cx='108.5' cy='110.5' r='1.5' fill='#ffffff'/>
-        <path d='M89 120 Q96 128 103 120' fill='none' stroke='#0f172a' stroke-width='2.5' stroke-linecap='round'/>
-        <ellipse cx='72' cy='116' rx='5' ry='3.5' fill='#f43f5e' opacity='0.4'/>
-        <ellipse cx='120' cy='116' rx='5' ry='3.5' fill='#f43f5e' opacity='0.4'/>
-        <path d='M45 100 C30 50, 80 20, 140 45' fill='none' stroke='#ffffff' stroke-width='3.5' stroke-dasharray='8 6' stroke-linecap='round'/>
-        <g transform='translate(140, 45) rotate(25) scale(1.3)'>
-          <path d='M15 0 L-10 -8 L-5 0 L-10 8 Z' fill='#ffffff'/>
-          <path d='M-5 0 L-10 -15 L2 -2 Z' fill='#e2e8f0'/>
-          <path d='M-5 0 L-10 15 L2 2 Z' fill='#cbd5e1'/>
-        </g>
-        <path d='M35 40 L37 45 L42 47 L37 49 L35 54 L33 49 L28 47 L33 45 Z' fill='#fef08a'/>
-        <path d='M155 90 L156 93 L159 94 L156 95 L155 98 L154 95 L151 94 L154 93 Z' fill='#fef08a'/>
-        <path d='M140 140 L141 142 L143 143 L141 144 L140 146 L139 144 L137 143 L139 142 Z' fill='#fef08a'/>
-      </svg>`;
-      
-      var img = new Image();
-      img.onload = function() {
-        var canvas = document.createElement('canvas');
-        canvas.width = 192; canvas.height = 192;
-        var ctx = canvas.getContext('2d');
-        ctx.drawImage(img, 0, 0);
-        var dataURL = canvas.toDataURL('image/png');
-        
-        document.getElementById('dynamic-favicon').href = dataURL;
-        document.getElementById('dynamic-apple-icon').href = dataURL;
-        
-        var manifest = {
-          name: "我的智慧旅遊計畫", short_name: "智慧旅遊", start_url: ".", display: "standalone",
-          background_color: "#ffffff", theme_color: "#e91e63",
-          icons: [{ src: dataURL, sizes: "192x192", type: "image/png" }]
-        };
-        var manifestBlob = new Blob([JSON.stringify(manifest)], {type: 'application/json'});
-        document.getElementById('dynamic-manifest').href = URL.createObjectURL(manifestBlob);
-      };
-      img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
-    })();
-  </script>
-
+  <!-- PWA 手機桌面 App 圖示與 Manifest 設定 -->
+  <link rel="icon" type="image/jpeg" href="./app-icon.jpg?v=1">
+  <link rel="apple-touch-icon" href="./app-icon.jpg?v=1">
+  <link rel="manifest" href="./manifest.json?v=1">
   <style>
     :root { --theme-color: #e91e63; }
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; background-color: #f3f4f6; color: #374151; }
