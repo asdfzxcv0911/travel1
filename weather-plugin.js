@@ -40,6 +40,7 @@
     loadingCityId: '',
     errorMsg: '',
     lastDestSynced: '',
+    renderedTheme: '',
     toastTimer: null,
     bodyPrevOverflow: '',
     htmlPrevOverflow: ''
@@ -717,34 +718,42 @@
       }
       .swp-rain-drop {
         position: absolute;
+        top: -28px;
         width: 1.5px;
         height: 18px;
         background: linear-gradient(to bottom, rgba(255, 255, 255, 0), rgba(186, 230, 253, 0.65));
         border-radius: 999px;
+        opacity: 0;
+        will-change: transform, opacity;
         animation: swpFallRain linear infinite;
       }
       @keyframes swpFallRain {
-        from { transform: translateY(-30px) rotate(12deg); opacity: 0; }
-        15% { opacity: 1; }
-        to { transform: translateY(820px) rotate(12deg); opacity: 0; }
+        0% { transform: translateY(0) rotate(12deg); opacity: 0; }
+        12% { opacity: 0.9; }
+        88% { opacity: 0.9; }
+        100% { transform: translateY(860px) rotate(12deg); opacity: 0; }
       }
       .swp-snow-flake {
         position: absolute;
+        top: -20px;
         border-radius: 999px;
         background: rgba(255, 255, 255, 0.86);
         box-shadow: 0 0 6px rgba(255, 255, 255, 0.55);
+        opacity: 0;
+        will-change: transform, opacity;
         animation: swpFallSnow linear infinite;
       }
       @keyframes swpFallSnow {
-        0% { transform: translate(0, -20px); opacity: 0; }
-        15% { opacity: 0.95; }
-        50% { transform: translate(16px, 380px); }
-        100% { transform: translate(-12px, 820px); opacity: 0; }
+        0% { transform: translate(0, 0); opacity: 0; }
+        12% { opacity: 0.92; }
+        50% { transform: translate(16px, 400px); opacity: 0.88; }
+        100% { transform: translate(-12px, 860px); opacity: 0; }
       }
       .swp-star {
         position: absolute;
         border-radius: 999px;
         background: #ffffff;
+        opacity: 0.25;
         animation: swpTwinkle ease-in-out infinite;
       }
       @keyframes swpTwinkle {
@@ -752,11 +761,31 @@
         50% { opacity: 0.95; transform: scale(1.25); }
       }
 
-      /* 內容捲動層 */
+      /* 頂部固定操作與搜尋區（獨立於捲動區之外，絕不被壓縮） */
+      .swp-fixed-head {
+        position: relative;
+        z-index: 3;
+        flex-shrink: 0;
+        padding: 14px 15px 10px;
+        display: flex;
+        flex-direction: column;
+        gap: 9px;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.16);
+        background: rgba(15, 23, 42, 0.14);
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+      }
+      @media (min-width: 520px) {
+        .swp-fixed-head { padding: 16px 18px 12px; gap: 10px; }
+      }
+
+      /* 內容捲動層（所有子區塊鎖定 flex-shrink: 0 防止任何擠壓變形） */
       .swp-scroll {
         position: relative;
         z-index: 2;
-        padding: 15px 15px 18px;
+        flex: 1;
+        min-height: 0;
+        padding: 12px 15px 20px;
         overflow-y: auto;
         -webkit-overflow-scrolling: touch;
         overscroll-behavior: contain;
@@ -765,8 +794,11 @@
         flex-direction: column;
         gap: 12px;
       }
+      .swp-scroll > * {
+        flex-shrink: 0;
+      }
       @media (min-width: 520px) {
-        .swp-scroll { padding: 18px 18px 20px; gap: 14px; }
+        .swp-scroll { padding: 14px 18px 22px; gap: 14px; }
       }
 
       /* 毛玻璃卡片與按鈕 */
@@ -803,6 +835,7 @@
         align-items: center;
         justify-content: space-between;
         gap: 8px;
+        flex-shrink: 0;
       }
       .swp-status-dot {
         width: 8px;
@@ -836,34 +869,40 @@
         display: flex;
         flex-direction: column;
         gap: 7px;
+        flex-shrink: 0;
+        width: 100%;
       }
       .swp-search-form {
         display: flex;
         align-items: center;
         gap: 6px;
-        background: rgba(255, 255, 255, 0.18);
-        border: 1px solid rgba(255, 255, 255, 0.34);
-        border-radius: 16px;
-        padding: 5px 6px;
+        min-height: 42px;
+        background: rgba(255, 255, 255, 0.2);
+        border: 1px solid rgba(255, 255, 255, 0.38);
+        border-radius: 15px;
+        padding: 4px 5px 4px 8px;
+        flex-shrink: 0;
       }
       .swp-search-input {
         flex: 1;
         min-width: 0;
+        width: 100%;
         background: transparent;
         border: none;
         outline: none;
         color: #ffffff;
         font-size: 13px;
         font-weight: 800;
-        padding: 5px 8px;
+        line-height: 1.4;
+        padding: 6px 4px;
       }
-      .swp-search-input::placeholder { color: rgba(255, 255, 255, 0.68); }
+      .swp-search-input::placeholder { color: rgba(255, 255, 255, 0.72); }
       .swp-search-submit {
         border: none;
         background: #ffffff;
         color: #0f172a;
         border-radius: 11px;
-        padding: 6px 12px;
+        padding: 7px 13px;
         font-size: 12px;
         font-weight: 900;
         cursor: pointer;
@@ -875,10 +914,13 @@
         display: flex;
         flex-direction: column;
         gap: 5px;
-        background: rgba(15, 23, 42, 0.45);
-        border: 1px solid rgba(255, 255, 255, 0.22);
+        max-height: 185px;
+        overflow-y: auto;
+        background: rgba(15, 23, 42, 0.52);
+        border: 1px solid rgba(255, 255, 255, 0.24);
         border-radius: 14px;
         padding: 7px;
+        flex-shrink: 0;
       }
       .swp-search-hit {
         border: none;
@@ -904,6 +946,7 @@
         gap: 6px;
         overflow-x: auto;
         padding-bottom: 2px;
+        flex-shrink: 0;
       }
       .swp-city-pill {
         border: 1px solid rgba(255, 255, 255, 0.28);
@@ -1243,52 +1286,7 @@
   }
 
   // ==========================================================================
-  // 7. 建立獨立浮層容器（完全位於 #app 外部）
-  // ==========================================================================
-  function ensureOverlayDom() {
-    if (document.getElementById('swp-overlay-root')) return;
-    overlayRootEl = document.createElement('div');
-    overlayRootEl.id = 'swp-overlay-root';
-
-    modalHostEl = document.createElement('div');
-    modalHostEl.id = 'swp-modal-host';
-
-    toastEl = document.createElement('div');
-    toastEl.className = 'swp-toast';
-
-    overlayRootEl.appendChild(modalHostEl);
-    overlayRootEl.appendChild(toastEl);
-    document.body.appendChild(overlayRootEl);
-
-    modalHostEl.addEventListener('click', handleModalClick);
-    modalHostEl.addEventListener('input', handleModalInput);
-    modalHostEl.addEventListener('submit', handleModalSubmit);
-  }
-
-  function showToast(msg) {
-    if (!toastEl) return;
-    if (state.toastTimer) clearTimeout(state.toastTimer);
-    toastEl.textContent = msg;
-    toastEl.classList.add('swp-show');
-    state.toastTimer = setTimeout(() => {
-      toastEl.classList.remove('swp-show');
-    }, 2400);
-  }
-
-  function lockScroll() {
-    state.bodyPrevOverflow = document.body.style.overflow;
-    state.htmlPrevOverflow = document.documentElement.style.overflow;
-    document.body.style.overflow = 'hidden';
-    document.documentElement.style.overflow = 'hidden';
-  }
-
-  function unlockScroll() {
-    document.body.style.overflow = state.bodyPrevOverflow || '';
-    document.documentElement.style.overflow = state.htmlPrevOverflow || '';
-  }
-
-  // ==========================================================================
-  // 8. 動態天氣粒子產生器（純 HTML 字串，避免額外重排）
+  // 8. 動態天氣粒子產生器（負數延遲讓粒子一開窗即自然分佈，不卡在頂端）
   // ==========================================================================
   function buildParticlesHtml(theme) {
     if (theme === 'sunny') {
@@ -1296,22 +1294,22 @@
     }
     if (theme === 'rain') {
       let html = '';
-      for (let i = 0; i < 22; i++) {
-        const left = ((i * 4.7 + (i % 3) * 1.3) % 98).toFixed(1);
-        const dur = (0.85 + (i % 5) * 0.14).toFixed(2);
-        const delay = ((i % 7) * 0.19).toFixed(2);
-        html += `<div class="swp-rain-drop" style="left:${left}%;animation-duration:${dur}s;animation-delay:${delay}s;"></div>`;
+      for (let i = 0; i < 20; i++) {
+        const left = ((i * 5.1 + (i % 3) * 1.4) % 98).toFixed(1);
+        const dur = (0.95 + (i % 5) * 0.16).toFixed(2);
+        const negDelay = (-((i * 0.27) % Number(dur))).toFixed(2);
+        html += `<div class="swp-rain-drop" style="left:${left}%;animation-duration:${dur}s;animation-delay:${negDelay}s;"></div>`;
       }
       return html;
     }
     if (theme === 'snow') {
       let html = '';
-      for (let i = 0; i < 26; i++) {
+      for (let i = 0; i < 24; i++) {
         const size = (3 + (i % 4) * 1.1).toFixed(1);
-        const left = ((i * 3.9 + (i % 5) * 1.2) % 98).toFixed(1);
-        const dur = (4.0 + (i % 6) * 0.7).toFixed(2);
-        const delay = ((i % 8) * 0.45).toFixed(2);
-        html += `<div class="swp-snow-flake" style="width:${size}px;height:${size}px;left:${left}%;animation-duration:${dur}s;animation-delay:${delay}s;"></div>`;
+        const left = ((i * 4.2 + (i % 5) * 1.2) % 98).toFixed(1);
+        const dur = (4.5 + (i % 6) * 0.75).toFixed(2);
+        const negDelay = (-((i * 0.63) % Number(dur))).toFixed(2);
+        html += `<div class="swp-snow-flake" style="width:${size}px;height:${size}px;left:${left}%;animation-duration:${dur}s;animation-delay:${negDelay}s;"></div>`;
       }
       return html;
     }
@@ -1322,8 +1320,8 @@
         const left = ((i * 4.3 + (i % 4) * 2.1) % 96).toFixed(1);
         const top = ((i * 7.3) % 44 + 2).toFixed(1);
         const dur = (2.2 + (i % 4) * 0.7).toFixed(2);
-        const delay = ((i % 6) * 0.4).toFixed(2);
-        html += `<div class="swp-star" style="width:${size}px;height:${size}px;left:${left}%;top:${top}%;animation-duration:${dur}s;animation-delay:${delay}s;"></div>`;
+        const negDelay = (-((i * 0.41) % Number(dur))).toFixed(2);
+        html += `<div class="swp-star" style="width:${size}px;height:${size}px;left:${left}%;top:${top}%;animation-duration:${dur}s;animation-delay:${negDelay}s;"></div>`;
       }
       return html;
     }
@@ -1331,13 +1329,14 @@
   }
 
   // ==========================================================================
-  // 9. 開啟 / 關閉 / 渲染 Apple Weather 精品氣象視窗
+  // 9. 開啟 / 關閉 / 渲染 Apple Weather 精品氣象視窗（局部更新不跳回頂部）
   // ==========================================================================
   async function openWeatherModal() {
     if (!state.vm || state.vm.appState !== 'TRIP') return;
     if (!state.isOpen) {
       lockScroll();
       state.isOpen = true;
+      state.renderedTheme = '';
     }
     state.searchOpen = false;
     state.searchResults = [];
@@ -1349,12 +1348,12 @@
     const currentDest = String(state.vm.tripData?.destination || '').trim();
     if (state.cities.length === 0 || state.lastDestSynced !== `${getTripStorageId()}|${currentDest}`) {
       state.loadingCityId = 'init';
-      renderWeatherModal();
+      renderWeatherModal({ resetScroll: true });
       await syncDefaultCityForTrip(false);
       state.lastDestSynced = `${getTripStorageId()}|${currentDest}`;
     }
 
-    await loadActiveCityWeather(false);
+    await loadActiveCityWeather(false, true);
   }
 
   function closeWeatherModal() {
@@ -1362,11 +1361,12 @@
     state.isOpen = false;
     state.searchOpen = false;
     state.searchResults = [];
+    state.renderedTheme = '';
     if (modalHostEl) modalHostEl.innerHTML = '';
     unlockScroll();
   }
 
-  async function loadActiveCityWeather(forceRefresh = false) {
+  async function loadActiveCityWeather(forceRefresh = false, resetScroll = false) {
     const city = state.cities.find(c => c.id === state.activeCityId) || state.cities[0];
     if (!city) return;
     state.activeCityId = city.id;
@@ -1378,7 +1378,7 @@
 
     if (!hasFreshCache) {
       state.loadingCityId = city.id;
-      renderWeatherModal();
+      renderWeatherModal({ resetScroll });
     }
 
     try {
@@ -1393,11 +1393,12 @@
       state.loadingCityId = '';
       state.errorMsg = '目前無法取得最新氣象資料，請檢查網路連線後重試。';
     }
-    renderWeatherModal();
+    renderWeatherModal({ resetScroll });
   }
 
-  function renderWeatherModal() {
+  function renderWeatherModal(options = {}) {
     if (!modalHostEl || !state.isOpen) return;
+    const { resetScroll = false, scrollToDayIdx = null } = options;
 
     const city = state.cities.find(c => c.id === state.activeCityId) || state.cities[0];
     const cacheKey = city ? `${Number(city.lat).toFixed(3)},${Number(city.lng).toFixed(3)}` : '';
@@ -1582,7 +1583,7 @@
             <span class="swp-card-title">🕒 未來 24 小時逐時預報</span>
             <span style="font-size:10px;font-weight:700;opacity:0.65;">左右滑動 ▸</span>
           </div>
-          <div class="swp-hourly-row swp-no-scroll">
+          <div id="swp-hourly-row" class="swp-hourly-row swp-no-scroll">
             ${hourlyHtml}
           </div>
         </div>
@@ -1641,39 +1642,92 @@
       `;
     }
 
-    modalHostEl.innerHTML = `
-      <div class="swp-backdrop" data-act="close-backdrop">
-        <div class="swp-modal swp-sky-${theme}">
-          <div class="swp-particles">${buildParticlesHtml(theme)}</div>
-          <div class="swp-scroll swp-no-scroll">
-            <!-- 頂部控制列 -->
-            <div class="swp-top-row">
-              <div class="swp-top-lbl">
-                <span class="swp-status-dot"></span>
-                <span>即時旅遊氣象・14 天預報</span>
-              </div>
-              <div class="swp-top-btns">
-                <button type="button" class="swp-icon-circle" data-act="toggle-search" title="搜尋並新增其他城市">🔍</button>
-                <button type="button" class="swp-icon-circle" data-act="refresh-weather" title="重新整理即時氣象">🔄</button>
-                <button type="button" class="swp-icon-circle" data-act="close-modal" title="關閉">✕</button>
-              </div>
-            </div>
-
-            ${searchSectionHtml}
-
-            <!-- 多城市快切膠囊列 -->
-            <div class="swp-city-strip swp-no-scroll">
-              ${cityPillsHtml}
-              <button type="button" class="swp-city-pill" data-act="toggle-search" style="border-style:dashed;">
-                <span>＋</span><span>新增城市</span>
-              </button>
-            </div>
-
-            ${mainBodyHtml}
-          </div>
+    const fixedHeadHtml = `
+      <!-- 頂部控制列 -->
+      <div class="swp-top-row">
+        <div class="swp-top-lbl">
+          <span class="swp-status-dot"></span>
+          <span>即時旅遊氣象・14 天預報</span>
+        </div>
+        <div class="swp-top-btns">
+          <button type="button" class="swp-icon-circle" data-act="toggle-search" title="搜尋並新增其他城市">🔍</button>
+          <button type="button" class="swp-icon-circle" data-act="refresh-weather" title="重新整理即時氣象">🔄</button>
+          <button type="button" class="swp-icon-circle" data-act="close-modal" title="關閉">✕</button>
         </div>
       </div>
+
+      ${searchSectionHtml}
+
+      <!-- 多城市快切膠囊列 -->
+      <div id="swp-city-strip" class="swp-city-strip swp-no-scroll">
+        ${cityPillsHtml}
+        <button type="button" class="swp-city-pill" data-act="toggle-search" style="border-style:dashed;">
+          <span>＋</span><span>新增城市</span>
+        </button>
+      </div>
     `;
+
+    // 若外殼已存在，採用局部更新以保留捲動位置、避免重播動畫與粒子閃動
+    let modalCard = document.getElementById('swp-modal-card');
+    if (!modalCard) {
+      modalHostEl.innerHTML = `
+        <div class="swp-backdrop" data-act="close-backdrop">
+          <div id="swp-modal-card" class="swp-modal swp-sky-${theme}">
+            <div id="swp-particles-layer" class="swp-particles">${buildParticlesHtml(theme)}</div>
+            <div id="swp-fixed-head" class="swp-fixed-head">${fixedHeadHtml}</div>
+            <div id="swp-scroll-body" class="swp-scroll swp-no-scroll">${mainBodyHtml}</div>
+          </div>
+        </div>
+      `;
+      state.renderedTheme = theme;
+    } else {
+      const headEl = document.getElementById('swp-fixed-head');
+      const scrollEl = document.getElementById('swp-scroll-body');
+      const particlesEl = document.getElementById('swp-particles-layer');
+      const prevCityStrip = document.getElementById('swp-city-strip');
+      const prevHourlyRow = document.getElementById('swp-hourly-row');
+
+      // 記住目前捲動位置（垂直主內容、城市列、逐時列）
+      const prevScrollTop = scrollEl ? scrollEl.scrollTop : 0;
+      const prevCityLeft = prevCityStrip ? prevCityStrip.scrollLeft : 0;
+      const prevHourlyLeft = prevHourlyRow ? prevHourlyRow.scrollLeft : 0;
+
+      // 僅在天氣主題真正變化時才切換漸層背景與粒子層
+      if (state.renderedTheme !== theme) {
+        modalCard.className = `swp-modal swp-sky-${theme}`;
+        if (particlesEl) particlesEl.innerHTML = buildParticlesHtml(theme);
+        state.renderedTheme = theme;
+      }
+
+      if (headEl) headEl.innerHTML = fixedHeadHtml;
+      if (scrollEl) scrollEl.innerHTML = mainBodyHtml;
+
+      const newCityStrip = document.getElementById('swp-city-strip');
+      if (newCityStrip) newCityStrip.scrollLeft = prevCityLeft;
+
+      if (scrollEl) {
+        scrollEl.scrollTop = resetScroll ? 0 : prevScrollTop;
+      }
+      if (!resetScroll) {
+        const newHourlyRow = document.getElementById('swp-hourly-row');
+        if (newHourlyRow) newHourlyRow.scrollLeft = prevHourlyLeft;
+      }
+
+      // 若是點擊展開 14 天預報的某一天，若詳情區塊超出可視底部則微微露出，絕不跳回頂部
+      if (scrollToDayIdx !== null && scrollEl) {
+        const dayBtn = scrollEl.querySelector(`[data-day-idx="${scrollToDayIdx}"]`);
+        const dayWrap = dayBtn ? dayBtn.closest('.swp-day-wrap') : null;
+        if (dayWrap) {
+          const wrapRect = dayWrap.getBoundingClientRect();
+          const scrollRect = scrollEl.getBoundingClientRect();
+          if (wrapRect.bottom > scrollRect.bottom - 10) {
+            scrollEl.scrollTop += (wrapRect.bottom - scrollRect.bottom + 14);
+          } else if (wrapRect.top < scrollRect.top + 6) {
+            scrollEl.scrollTop -= (scrollRect.top - wrapRect.top + 10);
+          }
+        }
+      }
+    }
 
     if (state.searchOpen) {
       const inp = document.getElementById('swp-search-input');
@@ -1750,7 +1804,7 @@
       state.searchQuery = '';
       state.searchResults = [];
       state.expandedDayIdx = null;
-      await loadActiveCityWeather(false);
+      await loadActiveCityWeather(false, true);
       showToast(`📍 已切換至「${existing.name}」`);
       return;
     }
@@ -1773,7 +1827,7 @@
     state.searchResults = [];
     state.expandedDayIdx = null;
     showToast(`✅ 已加入「${newCity.name}」至快切列`);
-    await loadActiveCityWeather(false);
+    await loadActiveCityWeather(false, true);
   }
 
   function handleModalClick(e) {
@@ -1817,7 +1871,7 @@
       if (cid && cid !== state.activeCityId) {
         state.activeCityId = cid;
         state.expandedDayIdx = null;
-        loadActiveCityWeather(false);
+        loadActiveCityWeather(false, true);
       }
     } else if (act === 'pick-search-hit') {
       const idx = Number(el.getAttribute('data-hit-idx'));
@@ -1825,8 +1879,9 @@
       if (hit) addCityAndSwitch(hit);
     } else if (act === 'toggle-day') {
       const idx = Number(el.getAttribute('data-day-idx'));
-      state.expandedDayIdx = state.expandedDayIdx === idx ? null : idx;
-      renderWeatherModal();
+      const willOpen = state.expandedDayIdx !== idx;
+      state.expandedDayIdx = willOpen ? idx : null;
+      renderWeatherModal({ resetScroll: false, scrollToDayIdx: willOpen ? idx : null });
     }
   }
 
