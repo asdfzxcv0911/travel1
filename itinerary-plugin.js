@@ -121,6 +121,7 @@
       pinchDist: 0, pinchZoom: 1, lastTap: 0
     },
     scrollLocked: false,
+    fixedBodyLocked: false,
     savedScrollY: 0,
     microQueued: false,
     lastStageHtml: '',
@@ -989,13 +990,17 @@
       /* ====================================================================
        * 🔒 專屬全螢幕滑動大圖燈箱（嚴格鎖定背景捲動 ＋ 頂部高對比顯眼關閉按鈕）
        * ==================================================================== */
+      /* 開啟編輯視窗或大圖時暫停底層跑馬燈動畫，徹底消除 GPU 合成閃爍 */
+      body.sip-modal-open .smp-track,
+      body.sip-modal-open .marquee-track {
+        animation-play-state: paused !important;
+      }
+
       .sip-lb-backdrop {
         position: fixed;
         inset: 0;
         z-index: 820;
-        background: rgba(2, 6, 23, 0.94);
-        backdrop-filter: blur(8px);
-        -webkit-backdrop-filter: blur(8px);
+        background: rgba(2, 6, 23, 0.96);
         display: flex;
         flex-direction: column;
         justify-content: space-between;
@@ -1004,7 +1009,6 @@
         touch-action: none;
         user-select: none;
         -webkit-user-select: none;
-        animation: sipSheetPop 0.18s ease-out forwards;
       }
       .sip-lb-top {
         display: flex;
@@ -1511,25 +1515,24 @@
 
       /* ====================================================================
        * 彈窗樣式：景點快編 / 交通快編 / 日系轉乘票卡 / 備案編輯 / 整天對調
-       * z-index: 730（低於原生大圖放大鏡 z-[800]），全裝置穩穩垂直置中
+       * z-index: 730（低於原生大圖放大鏡 z-[800]），移除毛玻璃與殘留 transform 防閃爍
        * ==================================================================== */
       .sip-backdrop {
         position: fixed;
         inset: 0;
         z-index: 730;
-        background: rgba(15, 23, 42, 0.68);
-        backdrop-filter: blur(5px);
-        -webkit-backdrop-filter: blur(5px);
+        background: rgba(15, 23, 42, 0.76);
         display: flex;
         align-items: center;
         justify-content: center;
         padding: 12px;
         overscroll-behavior: contain;
         touch-action: none;
+        contain: layout style;
       }
-      @keyframes sipSheetPop {
-        from { opacity: 0; transform: translateY(8px) scale(0.95); }
-        to { opacity: 1; transform: translateY(0) scale(1); }
+      @keyframes sipFadeIn {
+        from { opacity: 0; }
+        to { opacity: 1; }
       }
       .sip-modal {
         width: 100%;
@@ -1541,7 +1544,8 @@
         box-shadow: 0 24px 58px rgba(15, 23, 42, 0.36);
         display: flex;
         flex-direction: column;
-        animation: sipSheetPop 0.2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+        animation: sipFadeIn 0.14s ease-out;
+        isolation: isolate;
       }
       .sip-modal-head {
         padding: 13px 16px;
@@ -1586,6 +1590,8 @@
         display: flex;
         flex-direction: column;
         gap: 11px;
+        backface-visibility: hidden;
+        -webkit-backface-visibility: hidden;
       }
       .sip-modal-body > * { flex-shrink: 0; }
       .sip-modal-foot {
@@ -1934,6 +1940,12 @@
     modalHostEl.addEventListener('click', handleGlobalClick);
     modalHostEl.addEventListener('change', handleModalChange);
     modalHostEl.addEventListener('keydown', handleModalKeydown);
+    // 阻擋點擊彈窗外圍遮罩時的背景滑動穿透（同時保留內部表單順暢捲動）
+    modalHostEl.addEventListener('touchmove', (e) => {
+      if (!state.activeModal) return;
+      if (e.target && e.target.closest && e.target.closest('.sip-modal-body')) return;
+      e.preventDefault();
+    }, { passive: false });
 
     lightboxHostEl.addEventListener('click', handleLightboxClick);
     lightboxHostEl.addEventListener('touchstart', handleLightboxTouchStart, { passive: false });
@@ -1957,33 +1969,45 @@
     }, 2200);
   }
 
-  function lockScroll() {
-    if (state.scrollLocked) return;
-    state.scrollLocked = true;
-    state.savedScrollY = window.scrollY || window.pageYOffset || 0;
-    state.bodyPrevOverflow = document.body.style.overflow;
-    state.htmlPrevOverflow = document.documentElement.style.overflow;
-    document.body.style.overflow = 'hidden';
-    document.documentElement.style.overflow = 'hidden';
-    document.body.style.position = 'fixed';
-    document.body.style.top = `-${state.savedScrollY}px`;
-    document.body.style.left = '0';
-    document.body.style.right = '0';
-    document.body.style.width = '100%';
+  function lockScroll(useFixedBody = false) {
+    document.body.classList.add('sip-modal-open');
+    if (!state.scrollLocked) {
+      state.scrollLocked = true;
+      state.savedScrollY = window.scrollY || window.pageYOffset || 0;
+      state.bodyPrevOverflow = document.body.style.overflow;
+      state.htmlPrevOverflow = document.documentElement.style.overflow;
+      document.body.style.overflow = 'hidden';
+      document.documentElement.style.overflow = 'hidden';
+    }
+    // 僅全螢幕大圖燈箱啟用 body fixed 鎖定；表單編輯彈窗不鎖定 fixed 以免與手機鍵盤衝突閃爍
+    if (useFixedBody && !state.fixedBodyLocked) {
+      state.fixedBodyLocked = true;
+      state.savedScrollY = window.scrollY || window.pageYOffset || 0;
+      document.body.style.position = 'fixed';
+      document.body.style.top = `-${state.savedScrollY}px`;
+      document.body.style.left = '0';
+      document.body.style.right = '0';
+      document.body.style.width = '100%';
+    }
   }
 
   function unlockScroll() {
+    // 若大圖燈箱已關閉但編輯表單仍開著，立刻解除 fixed 定位避免鍵盤輸入閃動
+    if (!state.lightbox && state.fixedBodyLocked) {
+      state.fixedBodyLocked = false;
+      document.body.style.position = '';
+      document.body.style.top = '';
+      document.body.style.left = '';
+      document.body.style.right = '';
+      document.body.style.width = '';
+      window.scrollTo(0, state.savedScrollY || 0);
+    }
     if (!state.scrollLocked) return;
     if (state.activeModal || state.lightbox) return;
     state.scrollLocked = false;
+    document.body.classList.remove('sip-modal-open');
     document.body.style.overflow = state.bodyPrevOverflow || '';
     document.documentElement.style.overflow = state.htmlPrevOverflow || '';
-    document.body.style.position = '';
-    document.body.style.top = '';
-    document.body.style.left = '';
-    document.body.style.right = '';
-    document.body.style.width = '';
-    window.scrollTo(0, state.savedScrollY || 0);
   }
 
   function closeModal() {
@@ -1995,6 +2019,52 @@
     state.backupEditIdx = null;
     if (modalHostEl) modalHostEl.innerHTML = '';
     unlockScroll();
+  }
+
+  /**
+   * 防閃爍彈窗掛載／局部更新器：
+   * 同一個彈窗開啟期間只建立一次外殼，按鈕操作時僅局部更新內部欄位並保留捲動高度，絕不整組重畫閃爍
+   */
+  function mountOrUpdateModal({ key, maxWidth = '480px', headStyle = '', headHtml = '', bodyHtml = '', footHtml = '', footStyle = '', resetScroll = false }) {
+    if (!modalHostEl) return;
+    const existingShell = document.getElementById('sip-modal-shell');
+    if (existingShell && existingShell.getAttribute('data-modal-key') === key) {
+      const headEl = document.getElementById('sip-modal-head');
+      const bodyEl = document.getElementById('sip-modal-body');
+      const footEl = document.getElementById('sip-modal-foot');
+      const prevScrollTop = bodyEl ? bodyEl.scrollTop : 0;
+
+      if (headEl) {
+        if (headStyle) headEl.setAttribute('style', headStyle);
+        if (headEl.innerHTML !== headHtml) headEl.innerHTML = headHtml;
+      }
+      if (bodyEl) {
+        bodyEl.innerHTML = bodyHtml;
+        bodyEl.scrollTop = resetScroll ? 0 : prevScrollTop;
+      }
+      if (footEl) {
+        if (footStyle) footEl.setAttribute('style', footStyle);
+        else footEl.removeAttribute('style');
+        if (footEl.innerHTML !== footHtml) footEl.innerHTML = footHtml;
+      }
+      return;
+    }
+
+    modalHostEl.innerHTML = `
+      <div class="sip-backdrop" data-act="close-backdrop">
+        <div id="sip-modal-shell" class="sip-modal" data-modal-key="${esc(key)}" style="max-width:${esc(maxWidth)};">
+          <div id="sip-modal-head" class="sip-modal-head" style="${headStyle}">
+            ${headHtml}
+          </div>
+          <div id="sip-modal-body" class="sip-modal-body">
+            ${bodyHtml}
+          </div>
+          <div id="sip-modal-foot" class="sip-modal-foot"${footStyle ? ` style="${footStyle}"` : ''}>
+            ${footHtml}
+          </div>
+        </div>
+      </div>
+    `;
   }
 
   // ==========================================================================
@@ -2789,179 +2859,182 @@
       { pos: 'right center', lbl: '➡️' }
     ];
 
-    modalHostEl.innerHTML = `
-      <div class="sip-backdrop" data-act="close-backdrop">
-        <div class="sip-modal">
-          <div class="sip-modal-head" style="background:${esc(dayColor)};">
-            <h3 class="sip-modal-title">✏️ 編輯 Day ${dayIdx + 1} · 第 ${itemIdx + 1} 站</h3>
-            <button type="button" class="sip-modal-close" data-act="close-modal">✕</button>
-          </div>
+    const headHtml = `
+      <h3 class="sip-modal-title">✏️ 編輯 Day ${dayIdx + 1} · 第 ${itemIdx + 1} 站</h3>
+      <button type="button" class="sip-modal-close" data-act="close-modal">✕</button>
+    `;
 
-          <div class="sip-modal-body">
-            <!-- 基本名稱與分類 -->
-            <div class="sip-form-card">
-              <div class="sip-field">
-                <label>景點 / 餐廳 / 活動名稱</label>
-                <input id="sip-f-name" type="text" class="sip-input" value="${esc(d.activity)}" placeholder="輸入行程名稱..." />
-              </div>
-              <div class="sip-field">
-                <label>分類圖示（一點即選）</label>
-                <div class="sip-cat-grid">
-                  ${CATEGORIES.map(c => `
-                    <button type="button" class="sip-cat-btn ${d.category === c.val ? 'sip-active' : ''}" data-act="pick-cat" data-val="${esc(c.val)}">
-                      <div style="font-size:17px;line-height:1;">${c.val}</div>
-                      <div style="font-size:9.5px;font-weight:800;color:#475569;margin-top:3px;">${c.label}</div>
-                    </button>
-                  `).join('')}
-                </div>
-              </div>
-            </div>
-
-            <!-- 時間與停留快選 -->
-            <div class="sip-form-card">
-              <div class="sip-grid-2">
-                <div class="sip-field">
-                  <label>開始時間</label>
-                  <input id="sip-f-start" type="time" class="sip-input sip-tnum" style="text-align:center;" value="${esc(d.startTime)}" />
-                </div>
-                <div class="sip-field">
-                  <label>停留時間（分鐘）</label>
-                  <input id="sip-f-stay" type="number" min="0" step="5" class="sip-input sip-tnum" style="text-align:center;" value="${d.stay}" />
-                </div>
-              </div>
-
-              <div class="sip-preset-row">
-                ${stayPresets.map(m => `
-                  <button type="button" class="sip-preset-pill ${Number(d.stay) === m ? 'sip-active' : ''}" data-act="pick-stay" data-val="${m}">
-                    ${m === 0 ? '不停留' : formatDur(m)}
-                  </button>
-                `).join('')}
-              </div>
-
-              <div style="display:flex;flex-wrap:wrap;gap:14px;padding-top:6px;border-top:1px solid #f1f5f9;">
-                <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:900;color:#e11d48;cursor:pointer;">
-                  <input id="sip-f-imp" type="checkbox" ${d.isImportant ? 'checked' : ''} style="width:15px;height:15px;accent-color:#e11d48;" />
-                  <span>⭐ 重要紅字標記</span>
-                </label>
-                <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:900;color:#0369a1;cursor:pointer;">
-                  <input id="sip-f-sum" type="checkbox" ${d.inSummary ? 'checked' : ''} style="width:15px;height:15px;accent-color:#0284c7;" />
-                  <span>📌 加入本日摘要</span>
-                </label>
-              </div>
-            </div>
-
-            <!-- 附件資訊一頁整理 -->
-            <div class="sip-form-card">
-              <div class="sip-grid-2">
-                <div class="sip-field">
-                  <label>✅ 已預定備註</label>
-                  <input id="sip-f-booked" type="text" class="sip-input" value="${esc(d.bookedInfo)}" placeholder="例：18:00 4位 / Klook" />
-                </div>
-                <div class="sip-field">
-                  <label>⏰ 營業時間</label>
-                  <input id="sip-f-hours" type="text" class="sip-input" value="${esc(d.operatingHours)}" placeholder="例：09:00-18:00" />
-                </div>
-              </div>
-              <div class="sip-grid-2">
-                <div class="sip-field">
-                  <label>📍 Google Maps 網址</label>
-                  <input id="sip-f-map" type="text" class="sip-input" value="${esc(d.map)}" placeholder="貼上地圖連結..." />
-                </div>
-                <div class="sip-field">
-                  <label>🔗 官網 / 食記連結</label>
-                  <input id="sip-f-link" type="text" class="sip-input" value="${esc(d.link)}" placeholder="貼上相關網址..." />
-                </div>
-              </div>
-              <div class="sip-field">
-                <label>📝 筆記 / 備忘錄</label>
-                <textarea id="sip-f-memo" class="sip-textarea" placeholder="輸入必點菜色、門票注意事項或攻略...">${esc(d.memo)}</textarea>
-              </div>
-
-              <!-- 票價設定 -->
-              <div style="border-top:1px dashed #e2e8f0;padding-top:8px;">
-                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
-                  <span style="font-size:11px;font-weight:900;color:#be185d;">🎟️ 門票 / 票價 (${d.tickets.length})</span>
-                  <button type="button" class="sip-tiny-btn" style="color:#be185d;border-color:#fbcfe8;background:#fdf2f8;" data-act="add-ticket">＋ 新增票種</button>
-                </div>
-                ${d.tickets.length > 0 ? `
-                  <div style="display:flex;flex-direction:column;gap:6px;">
-                    ${d.tickets.map((tk, ti) => `
-                      <div style="display:flex;align-items:center;gap:6px;">
-                        <input type="text" data-tk-type="${ti}" class="sip-input" style="width:96px;padding:6px 8px;font-size:12px;" value="${esc(tk.type)}" placeholder="票種(全票)" />
-                        <input type="number" data-tk-price="${ti}" class="sip-input" style="flex:1;padding:6px 8px;font-size:12px;" value="${esc(tk.price)}" placeholder="金額" />
-                        <button type="button" class="sip-move-btn" data-act="del-ticket" data-tidx="${ti}">✕</button>
-                      </div>
-                    `).join('')}
-                  </div>
-                ` : ''}
-              </div>
-            </div>
-
-            <!-- 景點相簿與封面裁切對焦 -->
-            <div class="sip-form-card">
-              <div style="display:flex;align-items:center;justify-content:space-between;">
-                <span style="font-size:11.5px;font-weight:900;color:#334155;">🖼️ 景點照片相簿 (${d.images.length})</span>
-                ${d.images.length > 0 ? `
-                  <div style="display:flex;align-items:center;gap:3px;">
-                    <span style="font-size:10px;font-weight:800;color:#64748b;">焦點:</span>
-                    ${focusBtns.map(fb => `
-                      <button type="button" class="sip-move-btn" style="${d.focus === fb.pos ? 'background:#0284c7;color:#fff;' : ''}"
-                              data-act="pick-focus" data-pos="${esc(fb.pos)}" title="對焦調整">${fb.lbl}</button>
-                    `).join('')}
-                  </div>
-                ` : ''}
-              </div>
-
-              ${d.images.length > 0 ? `
-                <div class="sip-img-strip">
-                  ${d.images.map((src, i) => `
-                    <div class="sip-img-card">
-                      <img src="${esc(src)}" data-act="zoom-draft-img" data-img-idx="${i}" alt="" />
-                      <button type="button" class="sip-img-del" data-act="del-draft-img" data-img-idx="${i}">✕</button>
-                      ${i === 0
-                        ? `<span class="sip-cover-active-tag">★ 首圖</span>`
-                        : `<button type="button" class="sip-img-cover" data-act="cover-draft-img" data-img-idx="${i}">⭐ 首圖</button>`}
-                    </div>
-                  `).join('')}
-                </div>
-              ` : ''}
-
-              <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
-                <div style="display:flex;flex:1;min-width:165px;gap:5px;">
-                  <input id="sip-f-imgurl" type="text" class="sip-input" style="padding:6px 9px;font-size:12px;" value="${esc(d.tempImageUrl)}" placeholder="貼上圖片網址..." />
-                  <button type="button" class="sip-tiny-btn" style="height:33px;" data-act="add-draft-imgurl">加入</button>
-                </div>
-                <label class="sip-upload-label">
-                  <span>${state.uploadingImg ? '⏳ 上傳中...' : '📁 本機傳圖'}</span>
-                  <input type="file" accept="image/*" multiple data-sip-upload="1" ${state.uploadingImg ? 'disabled' : ''} />
-                </label>
-              </div>
-
-              ${itinerary.length > 1 ? `
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:8px;border-top:1px dashed #e2e8f0;">
-                  <span style="font-size:11.5px;font-weight:800;color:#475569;white-space:nowrap;">⏏️ 挪至他日</span>
-                  <select id="sip-f-moveday" class="sip-select" style="width:auto;flex:1;padding:6px 9px;font-size:12px;">
-                    ${itinerary.map((dy, idx) => `
-                      <option value="${idx}" ${idx === d.moveTargetDay ? 'selected' : ''}>
-                        Day ${idx + 1} (${esc((dy.dateStr || '').split(' ')[0])})${idx === dayIdx ? '（目前天數）' : ''}
-                      </option>
-                    `).join('')}
-                  </select>
-                </div>
-              ` : ''}
-            </div>
-          </div>
-
-          <div class="sip-modal-foot">
-            <button type="button" class="sip-btn-danger" data-act="delete-spot">🗑️ 刪除</button>
-            <div style="display:flex;gap:7px;">
-              <button type="button" class="sip-btn-cancel" data-act="close-modal">取消</button>
-              <button type="button" class="sip-btn-save" data-act="save-spot">💾 儲存並重算時間</button>
-            </div>
+    const bodyHtml = `
+      <!-- 基本名稱與分類 -->
+      <div class="sip-form-card">
+        <div class="sip-field">
+          <label>景點 / 餐廳 / 活動名稱</label>
+          <input id="sip-f-name" type="text" class="sip-input" value="${esc(d.activity)}" placeholder="輸入行程名稱..." />
+        </div>
+        <div class="sip-field">
+          <label>分類圖示（一點即選）</label>
+          <div class="sip-cat-grid">
+            ${CATEGORIES.map(c => `
+              <button type="button" class="sip-cat-btn ${d.category === c.val ? 'sip-active' : ''}" data-act="pick-cat" data-val="${esc(c.val)}">
+                <div style="font-size:17px;line-height:1;">${c.val}</div>
+                <div style="font-size:9.5px;font-weight:800;color:#475569;margin-top:3px;">${c.label}</div>
+              </button>
+            `).join('')}
           </div>
         </div>
       </div>
+
+      <!-- 時間與停留快選 -->
+      <div class="sip-form-card">
+        <div class="sip-grid-2">
+          <div class="sip-field">
+            <label>開始時間</label>
+            <input id="sip-f-start" type="time" class="sip-input sip-tnum" style="text-align:center;" value="${esc(d.startTime)}" />
+          </div>
+          <div class="sip-field">
+            <label>停留時間（分鐘）</label>
+            <input id="sip-f-stay" type="number" min="0" step="5" class="sip-input sip-tnum" style="text-align:center;" value="${d.stay}" />
+          </div>
+        </div>
+
+        <div class="sip-preset-row">
+          ${stayPresets.map(m => `
+            <button type="button" class="sip-preset-pill ${Number(d.stay) === m ? 'sip-active' : ''}" data-act="pick-stay" data-val="${m}">
+              ${m === 0 ? '不停留' : formatDur(m)}
+            </button>
+          `).join('')}
+        </div>
+
+        <div style="display:flex;flex-wrap:wrap;gap:14px;padding-top:6px;border-top:1px solid #f1f5f9;">
+          <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:900;color:#e11d48;cursor:pointer;">
+            <input id="sip-f-imp" type="checkbox" ${d.isImportant ? 'checked' : ''} style="width:15px;height:15px;accent-color:#e11d48;" />
+            <span>⭐ 重要紅字標記</span>
+          </label>
+          <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:900;color:#0369a1;cursor:pointer;">
+            <input id="sip-f-sum" type="checkbox" ${d.inSummary ? 'checked' : ''} style="width:15px;height:15px;accent-color:#0284c7;" />
+            <span>📌 加入本日摘要</span>
+          </label>
+        </div>
+      </div>
+
+      <!-- 附件資訊一頁整理 -->
+      <div class="sip-form-card">
+        <div class="sip-grid-2">
+          <div class="sip-field">
+            <label>✅ 已預定備註</label>
+            <input id="sip-f-booked" type="text" class="sip-input" value="${esc(d.bookedInfo)}" placeholder="例：18:00 4位 / Klook" />
+          </div>
+          <div class="sip-field">
+            <label>⏰ 營業時間</label>
+            <input id="sip-f-hours" type="text" class="sip-input" value="${esc(d.operatingHours)}" placeholder="例：09:00-18:00" />
+          </div>
+        </div>
+        <div class="sip-grid-2">
+          <div class="sip-field">
+            <label>📍 Google Maps 網址</label>
+            <input id="sip-f-map" type="text" class="sip-input" value="${esc(d.map)}" placeholder="貼上地圖連結..." />
+          </div>
+          <div class="sip-field">
+            <label>🔗 官網 / 食記連結</label>
+            <input id="sip-f-link" type="text" class="sip-input" value="${esc(d.link)}" placeholder="貼上相關網址..." />
+          </div>
+        </div>
+        <div class="sip-field">
+          <label>📝 筆記 / 備忘錄</label>
+          <textarea id="sip-f-memo" class="sip-textarea" placeholder="輸入必點菜色、門票注意事項或攻略...">${esc(d.memo)}</textarea>
+        </div>
+
+        <!-- 票價設定 -->
+        <div style="border-top:1px dashed #e2e8f0;padding-top:8px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+            <span style="font-size:11px;font-weight:900;color:#be185d;">🎟️ 門票 / 票價 (${d.tickets.length})</span>
+            <button type="button" class="sip-tiny-btn" style="color:#be185d;border-color:#fbcfe8;background:#fdf2f8;" data-act="add-ticket">＋ 新增票種</button>
+          </div>
+          ${d.tickets.length > 0 ? `
+            <div style="display:flex;flex-direction:column;gap:6px;">
+              ${d.tickets.map((tk, ti) => `
+                <div style="display:flex;align-items:center;gap:6px;">
+                  <input type="text" data-tk-type="${ti}" class="sip-input" style="width:96px;padding:6px 8px;font-size:12px;" value="${esc(tk.type)}" placeholder="票種(全票)" />
+                  <input type="number" data-tk-price="${ti}" class="sip-input" style="flex:1;padding:6px 8px;font-size:12px;" value="${esc(tk.price)}" placeholder="金額" />
+                  <button type="button" class="sip-move-btn" data-act="del-ticket" data-tidx="${ti}">✕</button>
+                </div>
+              `).join('')}
+            </div>
+          ` : ''}
+        </div>
+      </div>
+
+      <!-- 景點相簿與封面裁切對焦 -->
+      <div class="sip-form-card">
+        <div style="display:flex;align-items:center;justify-content:space-between;">
+          <span style="font-size:11.5px;font-weight:900;color:#334155;">🖼️ 景點照片相簿 (${d.images.length})</span>
+          ${d.images.length > 0 ? `
+            <div style="display:flex;align-items:center;gap:3px;">
+              <span style="font-size:10px;font-weight:800;color:#64748b;">焦點:</span>
+              ${focusBtns.map(fb => `
+                <button type="button" class="sip-move-btn" style="${d.focus === fb.pos ? 'background:#0284c7;color:#fff;' : ''}"
+                        data-act="pick-focus" data-pos="${esc(fb.pos)}" title="對焦調整">${fb.lbl}</button>
+              `).join('')}
+            </div>
+          ` : ''}
+        </div>
+
+        ${d.images.length > 0 ? `
+          <div class="sip-img-strip">
+            ${d.images.map((src, i) => `
+              <div class="sip-img-card">
+                <img src="${esc(src)}" data-act="zoom-draft-img" data-img-idx="${i}" alt="" />
+                <button type="button" class="sip-img-del" data-act="del-draft-img" data-img-idx="${i}">✕</button>
+                ${i === 0
+                  ? `<span class="sip-cover-active-tag">★ 首圖</span>`
+                  : `<button type="button" class="sip-img-cover" data-act="cover-draft-img" data-img-idx="${i}">⭐ 首圖</button>`}
+              </div>
+            `).join('')}
+          </div>
+        ` : ''}
+
+        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
+          <div style="display:flex;flex:1;min-width:165px;gap:5px;">
+            <input id="sip-f-imgurl" type="text" class="sip-input" style="padding:6px 9px;font-size:12px;" value="${esc(d.tempImageUrl)}" placeholder="貼上圖片網址..." />
+            <button type="button" class="sip-tiny-btn" style="height:33px;" data-act="add-draft-imgurl">加入</button>
+          </div>
+          <label class="sip-upload-label">
+            <span>${state.uploadingImg ? '⏳ 上傳中...' : '📁 本機傳圖'}</span>
+            <input type="file" accept="image/*" multiple data-sip-upload="1" ${state.uploadingImg ? 'disabled' : ''} />
+          </label>
+        </div>
+
+        ${itinerary.length > 1 ? `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:8px;border-top:1px dashed #e2e8f0;">
+            <span style="font-size:11.5px;font-weight:800;color:#475569;white-space:nowrap;">⏏️ 挪至他日</span>
+            <select id="sip-f-moveday" class="sip-select" style="width:auto;flex:1;padding:6px 9px;font-size:12px;">
+              ${itinerary.map((dy, idx) => `
+                <option value="${idx}" ${idx === d.moveTargetDay ? 'selected' : ''}>
+                  Day ${idx + 1} (${esc((dy.dateStr || '').split(' ')[0])})${idx === dayIdx ? '（目前天數）' : ''}
+                </option>
+              `).join('')}
+            </select>
+          </div>
+        ` : ''}
+      </div>
     `;
+
+    const footHtml = `
+      <button type="button" class="sip-btn-danger" data-act="delete-spot">🗑️ 刪除</button>
+      <div style="display:flex;gap:7px;">
+        <button type="button" class="sip-btn-cancel" data-act="close-modal">取消</button>
+        <button type="button" class="sip-btn-save" data-act="save-spot">💾 儲存並重算時間</button>
+      </div>
+    `;
+
+    mountOrUpdateModal({
+      key: 'spot-edit',
+      maxWidth: '480px',
+      headStyle: `background:${esc(dayColor)};`,
+      headHtml,
+      bodyHtml,
+      footHtml
+    });
   }
 
   function saveSpotEditModal() {
@@ -2974,7 +3047,7 @@
     const itemIdx = state.modalItemIdx;
     const day = vm.tripData?.itinerary?.[dayIdx];
     const item = day?.items?.[itemIdx];
-    if (!item) {
+    if (!day || !item) {
       closeModal();
       return;
     }
@@ -2984,62 +3057,57 @@
     item.stay = Math.max(0, Number(d.stay) || 0);
     item.isImportant = Boolean(d.isImportant);
     item.inSummary = Boolean(d.inSummary);
-    item.bookedInfo = String(d.bookedInfo || '').trim() || false;
-    item.operatingHours = String(d.operatingHours || '').trim() || false;
-    item.map = String(d.map || '').trim() || false;
-    item.link = String(d.link || '').trim() || false;
-    item.memo = String(d.memo || '').trim() || false;
+
+    const cleanStr = (v) => String(v || '').trim();
+    item.bookedInfo = cleanStr(d.bookedInfo) || false;
+    item.operatingHours = cleanStr(d.operatingHours) || false;
+    item.map = cleanStr(d.map) || false;
+    item.link = cleanStr(d.link) || false;
+    item.memo = cleanStr(d.memo) || false;
+
+    const cleanTickets = (d.tickets || [])
+      .map(tk => ({ id: tk.id || genId('tk_'), type: cleanStr(tk.type), price: cleanStr(tk.price) }))
+      .filter(tk => tk.type || tk.price);
+    item.tickets = cleanTickets.length > 0 ? cleanTickets : false;
+
+    const cleanImages = (d.images || []).map(s => cleanStr(s)).filter(Boolean);
+    item.images = cleanImages.length > 0 ? cleanImages : false;
     item.focus = d.focus || 'center';
 
-    const cleanTickets = (d.tickets || []).filter(t => String(t.type || '').trim() || String(t.price || '').trim());
-    item.tickets = cleanTickets.length > 0 ? cleanTickets : false;
-    item.images = Array.isArray(d.images) && d.images.length > 0 ? [...d.images] : false;
-    delete item.preferUserCover;
-    delete item.autoImgDisabled;
-    delete item.autoImgIdx;
-    delete item.autoImgUrl;
-
-    // 處理開始時間變更（維持與 index.html 相同的智慧交通推算邏輯）
     if (d.startTime && d.startTime !== d.origStartTime) {
       item.startTime = d.startTime;
-      if (itemIdx > 0 && day.items[itemIdx - 1]) {
-        const prevEnd = parseHHMMToMin(day.items[itemIdx - 1].endTime || '00:00');
-        const newStart = parseHHMMToMin(d.startTime);
-        if (prevEnd !== null && newStart !== null) {
-          const diff = newStart >= prevEnd ? (newStart - prevEnd) : ((newStart + 1440) - prevEnd);
-          if (!Array.isArray(day.transit)) day.transit = [];
-          if (!day.transit[itemIdx - 1]) day.transit[itemIdx - 1] = { method: '地鐵/捷運', duration: diff, customMethod: '' };
-          else day.transit[itemIdx - 1].duration = diff;
-        }
+      if (typeof vm.userChangedStartTime === 'function') {
+        vm.userChangedStartTime(dayIdx, itemIdx);
+      } else if (typeof vm.recalculateDay === 'function') {
+        vm.recalculateDay(dayIdx);
       }
-    } else if (itemIdx === 0 && d.startTime) {
-      item.startTime = d.startTime;
+    } else if (typeof vm.recalculateDay === 'function') {
+      vm.recalculateDay(dayIdx);
     }
 
-    // 若使用者選擇「挪至他日」
     const targetDayIdx = Number(d.moveTargetDay);
-    if (!isNaN(targetDayIdx) && targetDayIdx !== dayIdx && vm.tripData.itinerary[targetDayIdx]) {
+    const targetDay = !isNaN(targetDayIdx) ? vm.tripData?.itinerary?.[targetDayIdx] : null;
+    if (targetDay && targetDayIdx !== dayIdx) {
       const moved = day.items.splice(itemIdx, 1)[0];
       if (Array.isArray(day.transit) && day.transit.length > 0) {
         day.transit.splice(Math.max(0, itemIdx - 1), 1);
       }
-      if (typeof vm.recalculateDay === 'function') vm.recalculateDay(dayIdx);
-
-      const destDay = vm.tripData.itinerary[targetDayIdx];
-      if (!Array.isArray(destDay.items)) destDay.items = [];
-      if (!Array.isArray(destDay.transit)) destDay.transit = [];
-      destDay.items.push(moved);
-      if (destDay.items.length > 1) {
-        destDay.transit.push({ method: '地鐵/捷運', duration: 30, customMethod: '' });
+      if (!Array.isArray(targetDay.items)) targetDay.items = [];
+      if (!Array.isArray(targetDay.transit)) targetDay.transit = [];
+      targetDay.items.push(moved);
+      if (targetDay.items.length > 1) {
+        targetDay.transit.push({ method: '地鐵/捷運', duration: 30, customMethod: '' });
       }
-      if (typeof vm.recalculateDay === 'function') vm.recalculateDay(targetDayIdx);
+      if (typeof vm.recalculateDay === 'function') {
+        vm.recalculateDay(dayIdx);
+        vm.recalculateDay(targetDayIdx);
+      }
       closeModal();
       scheduleRender(true);
-      showToast(`⏏️ 已將行程挪至 Day ${targetDayIdx + 1}`);
+      showToast(`⏏️ 已儲存並將行程挪至 Day ${targetDayIdx + 1}`);
       return;
     }
 
-    if (typeof vm.recalculateDay === 'function') vm.recalculateDay(dayIdx);
     closeModal();
     scheduleRender(true);
     showToast('✅ 已儲存景點並自動重算時間');
@@ -3063,8 +3131,8 @@
           state.spotDraft.images.push(data.data.url);
           okCount += 1;
         }
-      } catch (e) {
-        showToast('⚠️ 照片上傳失敗，請檢查網路');
+      } catch (err) {
+        showToast('⚠️ 圖片上傳失敗，請檢查網路連線');
         break;
       }
     }
@@ -3075,17 +3143,18 @@
   }
 
   // ==========================================================================
-  // 9. 彈窗 2：🚆 全新「交通與時間快編小卡」（一點換工具＆改分鐘＆步驟）
+  // 9. 彈窗 2：🚆 全新「交通與時間快編小卡」（支援步驟指引與自動順延時間）
   // ==========================================================================
   function openTransitEditModal(dayIdx, segIdx) {
     const vm = state.vm;
     const day = vm?.tripData?.itinerary?.[dayIdx];
-    if (!vm?.isEditor || !day || segIdx >= (day.items?.length || 0) - 1) return;
+    if (!vm?.isEditor || !day || !Array.isArray(day.items) || segIdx >= day.items.length - 1) return;
 
-    if (!Array.isArray(day.transit)) day.transit = [];
-    const tr = day.transit[segIdx] || { method: '地鐵/捷運', duration: 30, customMethod: '', steps: [] };
+    const tr = (Array.isArray(day.transit) && day.transit[segIdx])
+      ? day.transit[segIdx]
+      : { method: '地鐵/捷運', customMethod: '', duration: 0, steps: [] };
 
-    lockScroll();
+    lockScroll(false);
     state.activeModal = 'transit-edit';
     state.modalDayIdx = dayIdx;
     state.modalItemIdx = segIdx;
@@ -3103,10 +3172,11 @@
   function syncTransitInputsToDraft() {
     const d = state.transitDraft;
     if (!d) return;
+    const customEl = document.getElementById('sip-tr-custom');
+    if (customEl) d.customMethod = customEl.value;
     const durEl = document.getElementById('sip-tr-dur');
     if (durEl) d.duration = Math.max(0, parseInt(durEl.value, 10) || 0);
-    const custEl = document.getElementById('sip-tr-custom');
-    if (custEl) d.customMethod = custEl.value;
+
     document.querySelectorAll('[data-st-icon]').forEach(el => {
       const i = Number(el.getAttribute('data-st-icon'));
       if (d.steps[i]) d.steps[i].icon = el.value;
@@ -3126,93 +3196,97 @@
     const toSpot = day?.items?.[state.modalItemIdx + 1]?.activity || '終點';
     const durPresets = [5, 10, 15, 20, 30, 45, 60, 90, 120];
 
-    modalHostEl.innerHTML = `
-      <div class="sip-backdrop" data-act="close-backdrop">
-        <div class="sip-modal" style="max-width:450px;">
-          <div class="sip-modal-head" style="background:linear-gradient(135deg,#0f172a,#1e293b);">
-            <div style="min-width:0;">
-              <div style="font-size:10.5px;font-weight:800;color:#7dd3fc;">🚆 交通方式 ＆ 移動時間快編</div>
-              <div style="font-size:13px;font-weight:900;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(fromSpot)} ➔ ${esc(toSpot)}</div>
-            </div>
-            <button type="button" class="sip-modal-close" data-act="close-modal">✕</button>
-          </div>
+    const headHtml = `
+      <div style="min-width:0;">
+        <div style="font-size:10.5px;font-weight:800;color:#7dd3fc;">🚆 交通方式 ＆ 移動時間快編</div>
+        <div style="font-size:13px;font-weight:900;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(fromSpot)} ➔ ${esc(toSpot)}</div>
+      </div>
+      <button type="button" class="sip-modal-close" data-act="close-modal">✕</button>
+    `;
 
-          <div class="sip-modal-body">
-            <!-- 交通方式大圖示快選 -->
-            <div class="sip-form-card">
-              <div class="sip-field">
-                <label>選擇交通方式（一點切換）</label>
-                <div class="sip-trmode-grid">
-                  ${TRANSIT_MODES.map(m => {
-                    const active = d.method === m.key;
-                    return `
-                      <button type="button" class="sip-trmode-btn" data-act="pick-tr-mode" data-val="${esc(m.key)}"
-                              style="${active ? `background:${m.bg};border-color:${m.color};color:${m.color};box-shadow:0 0 0 2px ${m.border};` : ''}">
-                        <div style="font-size:18px;line-height:1;">${m.icon}</div>
-                        <div style="font-size:10px;font-weight:900;margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(m.key.split('/')[0])}</div>
-                      </button>
-                    `;
-                  }).join('')}
-                </div>
-              </div>
-              ${d.method === '自訂' ? `
-                <div class="sip-field">
-                  <label>自訂交通名稱</label>
-                  <input id="sip-tr-custom" type="text" class="sip-input" value="${esc(d.customMethod)}" placeholder="例：纜車 / 接駁車 / 腳踏車" />
-                </div>
-              ` : ''}
-            </div>
-
-            <!-- 移動時間快選膠囊與 ±5 分鐘微調 -->
-            <div class="sip-form-card">
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
-                <span style="font-size:11.5px;font-weight:800;color:#475569;">⏱️ 移動時間（分鐘）</span>
-                <div style="display:flex;align-items:center;gap:6px;">
-                  <button type="button" class="sip-move-btn" style="width:32px;height:32px;font-size:16px;font-weight:900;" data-act="step-tr-dur" data-delta="-5">−</button>
-                  <input id="sip-tr-dur" type="number" min="0" class="sip-input sip-tnum" style="width:72px;padding:6px;text-align:center;font-size:15px;" value="${d.duration}" />
-                  <button type="button" class="sip-move-btn" style="width:32px;height:32px;font-size:16px;font-weight:900;" data-act="step-tr-dur" data-delta="5">＋</button>
-                </div>
-              </div>
-              <div class="sip-preset-row">
-                ${durPresets.map(m => `
-                  <button type="button" class="sip-preset-pill ${Number(d.duration) === m ? 'sip-active' : ''}" data-act="pick-tr-dur" data-val="${m}">
-                    ${formatDur(m)}
-                  </button>
-                `).join('')}
-              </div>
-            </div>
-
-            <!-- 轉乘步驟指引 -->
-            <div class="sip-form-card">
-              <div style="display:flex;align-items:center;justify-content:space-between;">
-                <span style="font-size:11.5px;font-weight:900;color:#334155;">📍 轉乘步驟指引 (${d.steps.length})</span>
-                <button type="button" class="sip-tiny-btn sip-blue" data-act="add-tr-step">＋ 新增步驟</button>
-              </div>
-              ${d.steps.length === 0 ? `
-                <div style="text-align:center;padding:8px;font-size:11.5px;font-weight:700;color:#94a3b8;">選填：可記錄搭乘線別、月台出口或停車資訊</div>
-              ` : `
-                <div style="display:flex;flex-direction:column;gap:6px;">
-                  ${d.steps.map((st, si) => `
-                    <div style="display:flex;align-items:center;gap:5px;">
-                      <select data-st-icon="${si}" class="sip-select" style="width:52px;padding:6px 4px;text-align:center;">
-                        ${STEP_ICONS.map(ic => `<option value="${ic}" ${st.icon === ic ? 'selected' : ''}>${ic}</option>`).join('')}
-                      </select>
-                      <input type="text" data-st-text="${si}" class="sip-input" style="flex:1;padding:6px 9px;font-size:12px;" value="${esc(st.text)}" placeholder="輸入步驟說明..." />
-                      <button type="button" class="sip-move-btn" data-act="del-tr-step" data-sidx="${si}">✕</button>
-                    </div>
-                  `).join('')}
-                </div>
-              `}
-            </div>
-          </div>
-
-          <div class="sip-modal-foot" style="justify-content:flex-end;">
-            <button type="button" class="sip-btn-cancel" data-act="close-modal">取消</button>
-            <button type="button" class="sip-btn-save" style="background:#0f172a;" data-act="save-transit">💾 套用並順延後續時間</button>
+    const bodyHtml = `
+      <!-- 交通方式大圖示快選 -->
+      <div class="sip-form-card">
+        <div class="sip-field">
+          <label>選擇交通方式（一點切換）</label>
+          <div class="sip-trmode-grid">
+            ${TRANSIT_MODES.map(m => {
+              const active = d.method === m.key;
+              return `
+                <button type="button" class="sip-trmode-btn" data-act="pick-tr-mode" data-val="${esc(m.key)}"
+                        style="${active ? `background:${m.bg};border-color:${m.color};color:${m.color};box-shadow:0 0 0 2px ${m.border};` : ''}">
+                  <div style="font-size:18px;line-height:1;">${m.icon}</div>
+                  <div style="font-size:10px;font-weight:900;margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(m.key.split('/')[0])}</div>
+                </button>
+              `;
+            }).join('')}
           </div>
         </div>
+        ${d.method === '自訂' ? `
+          <div class="sip-field">
+            <label>自訂交通名稱</label>
+            <input id="sip-tr-custom" type="text" class="sip-input" value="${esc(d.customMethod)}" placeholder="例：纜車 / 接駁車 / 腳踏車" />
+          </div>
+        ` : ''}
+      </div>
+
+      <!-- 移動時間快選膠囊與 ±5 分鐘微調 -->
+      <div class="sip-form-card">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+          <span style="font-size:11.5px;font-weight:800;color:#475569;">⏱️ 移動時間（分鐘）</span>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <button type="button" class="sip-move-btn" style="width:32px;height:32px;font-size:16px;font-weight:900;" data-act="step-tr-dur" data-delta="-5">−</button>
+            <input id="sip-tr-dur" type="number" min="0" class="sip-input sip-tnum" style="width:72px;padding:6px;text-align:center;font-size:15px;" value="${d.duration}" />
+            <button type="button" class="sip-move-btn" style="width:32px;height:32px;font-size:16px;font-weight:900;" data-act="step-tr-dur" data-delta="5">＋</button>
+          </div>
+        </div>
+        <div class="sip-preset-row">
+          ${durPresets.map(m => `
+            <button type="button" class="sip-preset-pill ${Number(d.duration) === m ? 'sip-active' : ''}" data-act="pick-tr-dur" data-val="${m}">
+              ${formatDur(m)}
+            </button>
+          `).join('')}
+        </div>
+      </div>
+
+      <!-- 轉乘步驟指引 -->
+      <div class="sip-form-card">
+        <div style="display:flex;align-items:center;justify-content:space-between;">
+          <span style="font-size:11.5px;font-weight:900;color:#334155;">📍 轉乘步驟指引 (${d.steps.length})</span>
+          <button type="button" class="sip-tiny-btn sip-blue" data-act="add-tr-step">＋ 新增步驟</button>
+        </div>
+        ${d.steps.length === 0 ? `
+          <div style="text-align:center;padding:8px;font-size:11.5px;font-weight:700;color:#94a3b8;">選填：可記錄搭乘線別、月台出口或停車資訊</div>
+        ` : `
+          <div style="display:flex;flex-direction:column;gap:6px;">
+            ${d.steps.map((st, si) => `
+              <div style="display:flex;align-items:center;gap:5px;">
+                <select data-st-icon="${si}" class="sip-select" style="width:52px;padding:6px 4px;text-align:center;">
+                  ${STEP_ICONS.map(ic => `<option value="${ic}" ${st.icon === ic ? 'selected' : ''}>${ic}</option>`).join('')}
+                </select>
+                <input type="text" data-st-text="${si}" class="sip-input" style="flex:1;padding:6px 9px;font-size:12px;" value="${esc(st.text)}" placeholder="輸入步驟說明..." />
+                <button type="button" class="sip-move-btn" data-act="del-tr-step" data-sidx="${si}">✕</button>
+              </div>
+            `).join('')}
+          </div>
+        `}
       </div>
     `;
+
+    const footHtml = `
+      <button type="button" class="sip-btn-cancel" data-act="close-modal">取消</button>
+      <button type="button" class="sip-btn-save" style="background:#0f172a;" data-act="save-transit">💾 套用並順延後續時間</button>
+    `;
+
+    mountOrUpdateModal({
+      key: 'transit-edit',
+      maxWidth: '450px',
+      headStyle: 'background:linear-gradient(135deg,#0f172a,#1e293b);',
+      headHtml,
+      bodyHtml,
+      footHtml,
+      footStyle: 'justify-content:flex-end;'
+    });
   }
 
   function saveTransitEditModal() {
@@ -3276,78 +3350,82 @@
     const steps = Array.isArray(tr.steps) ? tr.steps.filter(s => s && s.text) : [];
     const dirUrl = buildMapsDirUrl(fromItem, toItem, tr.method, vm.tripData?.destination);
 
-    modalHostEl.innerHTML = `
-      <div class="sip-backdrop" data-act="close-backdrop">
-        <div class="sip-modal" style="max-width:440px;">
-          <div class="sip-modal-head" style="background:${meta.grad};">
-            <div style="min-width:0;">
-              <div style="font-size:10.5px;font-weight:800;opacity:0.9;">DAY ${dayIdx + 1} · ${esc((day.dateStr || '').split(' ')[0])}</div>
-              <h3 class="sip-modal-title">${meta.icon} ${esc(meta.label)}轉乘票卡</h3>
-            </div>
-            <button type="button" class="sip-modal-close" data-act="close-modal">✕</button>
+    const headHtml = `
+      <div style="min-width:0;">
+        <div style="font-size:10.5px;font-weight:800;opacity:0.9;">DAY ${dayIdx + 1} · ${esc((day.dateStr || '').split(' ')[0])}</div>
+        <h3 class="sip-modal-title">${meta.icon} ${esc(meta.label)}轉乘票卡</h3>
+      </div>
+      <button type="button" class="sip-modal-close" data-act="close-modal">✕</button>
+    `;
+
+    const bodyHtml = `
+      <div class="sip-ticket-box">
+        <div class="sip-ticket-end">
+          <div class="sip-ticket-dot" style="background:${meta.color};color:${meta.color};"></div>
+          <div style="flex:1;min-width:0;">
+            <span style="font-size:10.5px;font-weight:900;background:#f1f5f9;color:#475569;padding:1px 7px;border-radius:999px;" class="sip-tnum">出發 ${esc(fromItem.endTime || fromItem.startTime || '--:--')}</span>
+            <div style="font-size:15px;font-weight:900;color:#0f172a;margin-top:3px;">${esc(fromItem.activity || '起點')}</div>
           </div>
+        </div>
 
-          <div class="sip-modal-body">
-            <div class="sip-ticket-box">
-              <div class="sip-ticket-end">
-                <div class="sip-ticket-dot" style="background:${meta.color};color:${meta.color};"></div>
-                <div style="flex:1;min-width:0;">
-                  <span style="font-size:10.5px;font-weight:900;background:#f1f5f9;color:#475569;padding:1px 7px;border-radius:999px;" class="sip-tnum">出發 ${esc(fromItem.endTime || fromItem.startTime || '--:--')}</span>
-                  <div style="font-size:15px;font-weight:900;color:#0f172a;margin-top:3px;">${esc(fromItem.activity || '起點')}</div>
-                </div>
-              </div>
-
-              <div style="display:flex;align-items:center;gap:12px;padding:10px 0;">
-                <div class="sip-ticket-vrail" style="background:${meta.color};"></div>
-                <div style="display:inline-flex;align-items:center;gap:6px;padding:6px 11px;border-radius:12px;border:1.5px solid ${meta.border};background:${meta.bg};color:${meta.color};font-size:12.5px;font-weight:900;">
-                  <span>${meta.icon}</span>
-                  <span>${esc(meta.label)}</span>
-                  <span style="background:#fff;padding:1px 8px;border-radius:999px;font-size:11.5px;">⏱️ ${esc(formatDurCN(tr.duration))}</span>
-                </div>
-              </div>
-
-              <div class="sip-ticket-end">
-                <div class="sip-ticket-dot" style="background:#ffffff;color:${meta.color};"></div>
-                <div style="flex:1;min-width:0;">
-                  <span style="font-size:10.5px;font-weight:900;background:${meta.bg};color:${meta.color};padding:1px 7px;border-radius:999px;" class="sip-tnum">抵達 ${esc(toItem.startTime || '--:--')}</span>
-                  <div style="font-size:15px;font-weight:900;color:#0f172a;margin-top:3px;">${esc(toItem.activity || '終點')}</div>
-                </div>
-              </div>
-            </div>
-
-            <div class="sip-ticket-box">
-              ${steps.length > 0 ? `
-                <div style="font-size:11.5px;font-weight:900;color:#475569;margin-bottom:10px;">🚏 轉乘步驟指引 (${steps.length})</div>
-                <div class="sip-step-list">
-                  ${steps.map((st, i) => `
-                    <div class="sip-step-item">
-                      <div class="sip-step-icon" style="border-color:${meta.color};">${esc(st.icon || '🚶')}</div>
-                      <div style="font-size:10px;font-weight:800;color:#64748b;">STEP ${i + 1}</div>
-                      <div>${esc(st.text)}</div>
-                    </div>
-                  `).join('')}
-                </div>
-              ` : `
-                <div style="text-align:center;padding:8px;font-size:12px;font-weight:700;color:#64748b;">
-                  尚未填寫細部轉乘步驟，可直接點下方開啟 Google Maps 規劃即時路線。
-                </div>
-              `}
-
-              <a href="${esc(dirUrl)}" target="_blank" rel="noopener noreferrer"
-                 style="margin-top:12px;width:100%;display:flex;align-items:center;justify-content:center;gap:6px;padding:10px;border-radius:12px;text-decoration:none;color:#ffffff;font-size:13px;font-weight:900;background:${meta.grad};box-shadow:0 6px 14px rgba(15,23,42,0.16);">
-                <span>🗺️</span><span>開啟 Google Maps 路線導航</span>
-              </a>
-            </div>
+        <div style="display:flex;align-items:center;gap:12px;padding:10px 0;">
+          <div class="sip-ticket-vrail" style="background:${meta.color};"></div>
+          <div style="display:inline-flex;align-items:center;gap:6px;padding:6px 11px;border-radius:12px;border:1.5px solid ${meta.border};background:${meta.bg};color:${meta.color};font-size:12.5px;font-weight:900;">
+            <span>${meta.icon}</span>
+            <span>${esc(meta.label)}</span>
+            <span style="background:#fff;padding:1px 8px;border-radius:999px;font-size:11.5px;">⏱️ ${esc(formatDurCN(tr.duration))}</span>
           </div>
+        </div>
 
-          <div class="sip-modal-foot">
-            <button type="button" class="sip-btn-cancel" data-act="view-seg-prev" ${segIdx <= 0 ? 'disabled style="opacity:0.35;"' : ''}>◀ 上一段</button>
-            <span style="font-size:12px;font-weight:900;color:#475569;">第 ${segIdx + 1} / ${totalSegs} 段</span>
-            <button type="button" class="sip-btn-cancel" data-act="view-seg-next" ${segIdx >= totalSegs - 1 ? 'disabled style="opacity:0.35;"' : ''}>下一段 ▶</button>
+        <div class="sip-ticket-end">
+          <div class="sip-ticket-dot" style="background:#ffffff;color:${meta.color};"></div>
+          <div style="flex:1;min-width:0;">
+            <span style="font-size:10.5px;font-weight:900;background:${meta.bg};color:${meta.color};padding:1px 7px;border-radius:999px;" class="sip-tnum">抵達 ${esc(toItem.startTime || '--:--')}</span>
+            <div style="font-size:15px;font-weight:900;color:#0f172a;margin-top:3px;">${esc(toItem.activity || '終點')}</div>
           </div>
         </div>
       </div>
+
+      <div class="sip-ticket-box">
+        ${steps.length > 0 ? `
+          <div style="font-size:11.5px;font-weight:900;color:#475569;margin-bottom:10px;">🚏 轉乘步驟指引 (${steps.length})</div>
+          <div class="sip-step-list">
+            ${steps.map((st, i) => `
+              <div class="sip-step-item">
+                <div class="sip-step-icon" style="border-color:${meta.color};">${esc(st.icon || '🚶')}</div>
+                <div style="font-size:10px;font-weight:800;color:#64748b;">STEP ${i + 1}</div>
+                <div>${esc(st.text)}</div>
+              </div>
+            `).join('')}
+          </div>
+        ` : `
+          <div style="text-align:center;padding:8px;font-size:12px;font-weight:700;color:#64748b;">
+            尚未填寫細部轉乘步驟，可直接點下方開啟 Google Maps 規劃即時路線。
+          </div>
+        `}
+
+        <a href="${esc(dirUrl)}" target="_blank" rel="noopener noreferrer"
+           style="margin-top:12px;width:100%;display:flex;align-items:center;justify-content:center;gap:6px;padding:10px;border-radius:12px;text-decoration:none;color:#ffffff;font-size:13px;font-weight:900;background:${meta.grad};box-shadow:0 6px 14px rgba(15,23,42,0.16);">
+          <span>🗺️</span><span>開啟 Google Maps 路線導航</span>
+        </a>
+      </div>
     `;
+
+    const footHtml = `
+      <button type="button" class="sip-btn-cancel" data-act="view-seg-prev" ${segIdx <= 0 ? 'disabled style="opacity:0.35;"' : ''}>◀ 上一段</button>
+      <span style="font-size:12px;font-weight:900;color:#475569;">第 ${segIdx + 1} / ${totalSegs} 段</span>
+      <button type="button" class="sip-btn-cancel" data-act="view-seg-next" ${segIdx >= totalSegs - 1 ? 'disabled style="opacity:0.35;"' : ''}>下一段 ▶</button>
+    `;
+
+    mountOrUpdateModal({
+      key: 'transit-view',
+      maxWidth: '440px',
+      headStyle: `background:${meta.grad};`,
+      headHtml,
+      bodyHtml,
+      footHtml,
+      resetScroll: true
+    });
   }
 
   // ==========================================================================
@@ -3372,48 +3450,52 @@
   function renderBackupModal() {
     if (!modalHostEl || state.activeModal !== 'backup-edit' || !state.backupDraft) return;
     const d = state.backupDraft;
-    modalHostEl.innerHTML = `
-      <div class="sip-backdrop" data-act="close-backdrop">
-        <div class="sip-modal" style="max-width:430px;">
-          <div class="sip-modal-head" style="background:linear-gradient(135deg,#f59e0b,#d97706);">
-            <h3 class="sip-modal-title">${state.backupEditIdx === null ? '☔ 新增雨天備案 / 口袋名單' : '✏️ 編輯備案景點'}</h3>
-            <button type="button" class="sip-modal-close" data-act="close-modal">✕</button>
+    const headHtml = `
+      <h3 class="sip-modal-title">${state.backupEditIdx === null ? '☔ 新增雨天備案 / 口袋名單' : '✏️ 編輯備案景點'}</h3>
+      <button type="button" class="sip-modal-close" data-act="close-modal">✕</button>
+    `;
+    const bodyHtml = `
+      <div class="sip-form-card">
+        <div class="sip-field">
+          <label>標籤分類</label>
+          <div class="sip-preset-row">
+            ${BACKUP_TAGS.map(tg => `
+              <button type="button" class="sip-preset-pill ${d.tag === tg ? 'sip-active' : ''}" data-act="pick-bk-tag" data-val="${esc(tg)}">${esc(tg)}</button>
+            `).join('')}
           </div>
-          <div class="sip-modal-body">
-            <div class="sip-form-card">
-              <div class="sip-field">
-                <label>標籤分類</label>
-                <div class="sip-preset-row">
-                  ${BACKUP_TAGS.map(tg => `
-                    <button type="button" class="sip-preset-pill ${d.tag === tg ? 'sip-active' : ''}" data-act="pick-bk-tag" data-val="${esc(tg)}">${esc(tg)}</button>
-                  `).join('')}
-                </div>
-              </div>
-              <div class="sip-field">
-                <label>候補景點或餐廳名稱 *</label>
-                <input id="sip-bk-title" type="text" class="sip-input" value="${esc(d.title)}" placeholder="輸入名稱..." />
-              </div>
-              <div class="sip-field">
-                <label>📍 Google Maps 網址（選填）</label>
-                <input id="sip-bk-map" type="text" class="sip-input" value="${esc(d.map)}" placeholder="貼上導航連結..." />
-              </div>
-              <div class="sip-field">
-                <label>🔗 介紹 / 食記網址（選填）</label>
-                <input id="sip-bk-link" type="text" class="sip-input" value="${esc(d.link)}" placeholder="貼上連結..." />
-              </div>
-              <div class="sip-field">
-                <label>📝 備註</label>
-                <textarea id="sip-bk-memo" class="sip-textarea" placeholder="必點菜色、營業時間或雨天備案原因...">${esc(d.memo)}</textarea>
-              </div>
-            </div>
-          </div>
-          <div class="sip-modal-foot" style="justify-content:flex-end;">
-            <button type="button" class="sip-btn-cancel" data-act="close-modal">取消</button>
-            <button type="button" class="sip-btn-save" style="background:#d97706;" data-act="save-backup">💾 儲存備案</button>
-          </div>
+        </div>
+        <div class="sip-field">
+          <label>候補景點或餐廳名稱 *</label>
+          <input id="sip-bk-title" type="text" class="sip-input" value="${esc(d.title)}" placeholder="輸入名稱..." />
+        </div>
+        <div class="sip-field">
+          <label>📍 Google Maps 網址（選填）</label>
+          <input id="sip-bk-map" type="text" class="sip-input" value="${esc(d.map)}" placeholder="貼上導航連結..." />
+        </div>
+        <div class="sip-field">
+          <label>🔗 介紹 / 食記網址（選填）</label>
+          <input id="sip-bk-link" type="text" class="sip-input" value="${esc(d.link)}" placeholder="貼上連結..." />
+        </div>
+        <div class="sip-field">
+          <label>📝 備註</label>
+          <textarea id="sip-bk-memo" class="sip-textarea" placeholder="必點菜色、營業時間或雨天備案原因...">${esc(d.memo)}</textarea>
         </div>
       </div>
     `;
+    const footHtml = `
+      <button type="button" class="sip-btn-cancel" data-act="close-modal">取消</button>
+      <button type="button" class="sip-btn-save" style="background:#d97706;" data-act="save-backup">💾 儲存備案</button>
+    `;
+
+    mountOrUpdateModal({
+      key: 'backup-edit',
+      maxWidth: '430px',
+      headStyle: 'background:linear-gradient(135deg,#f59e0b,#d97706);',
+      headHtml,
+      bodyHtml,
+      footHtml,
+      footStyle: 'justify-content:flex-end;'
+    });
   }
 
   function saveBackupModal() {
@@ -3457,38 +3539,40 @@
     state.activeModal = 'swap-day';
     state.modalDayIdx = fromDayIdx;
 
-    modalHostEl.innerHTML = `
-      <div class="sip-backdrop" data-act="close-backdrop">
-        <div class="sip-modal" style="max-width:400px;">
-          <div class="sip-modal-head" style="background:linear-gradient(135deg,#2563eb,#1d4ed8);">
-            <h3 class="sip-modal-title">⇄ 將 Day ${fromDayIdx + 1} 與他日整天對調</h3>
-            <button type="button" class="sip-modal-close" data-act="close-modal">✕</button>
-          </div>
-          <div class="sip-modal-body">
-            <div style="font-size:12px;font-weight:700;color:#64748b;">日期順序不變，僅將兩天的所有景點、交通與雨天備案整組互換：</div>
-            <div style="display:flex;flex-direction:column;gap:7px;">
-              ${itinerary.map((dy, idx) => {
-                if (idx === fromDayIdx) return '';
-                const count = Array.isArray(dy.items) ? dy.items.length : 0;
-                return `
-                  <button type="button" data-act="exec-swap-day" data-target-day="${idx}"
-                          style="width:100%;border:1.5px solid #e2e8f0;background:#ffffff;border-radius:13px;padding:11px 13px;display:flex;align-items:center;justify-content:space-between;cursor:pointer;text-align:left;">
-                    <div>
-                      <div style="font-size:14px;font-weight:900;color:#0f172a;">Day ${idx + 1} · ${esc((dy.dateStr || '').split(' ')[0])}</div>
-                      <div style="font-size:11px;font-weight:700;color:#64748b;margin-top:2px;">目前共有 ${count} 站行程</div>
-                    </div>
-                    <span style="background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe;padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:900;">⇄ 對調</span>
-                  </button>
-                `;
-              }).join('')}
-            </div>
-          </div>
-          <div class="sip-modal-foot" style="justify-content:flex-end;">
-            <button type="button" class="sip-btn-cancel" data-act="close-modal">取消</button>
-          </div>
-        </div>
+    const headHtml = `
+      <h3 class="sip-modal-title">⇄ 將 Day ${fromDayIdx + 1} 與他日整天對調</h3>
+      <button type="button" class="sip-modal-close" data-act="close-modal">✕</button>
+    `;
+    const bodyHtml = `
+      <div style="font-size:12px;font-weight:700;color:#64748b;">日期順序不變，僅將兩天的所有景點、交通與雨天備案整組互換：</div>
+      <div style="display:flex;flex-direction:column;gap:7px;">
+        ${itinerary.map((dy, idx) => {
+          if (idx === fromDayIdx) return '';
+          const count = Array.isArray(dy.items) ? dy.items.length : 0;
+          return `
+            <button type="button" data-act="exec-swap-day" data-target-day="${idx}"
+                    style="width:100%;border:1.5px solid #e2e8f0;background:#ffffff;border-radius:13px;padding:11px 13px;display:flex;align-items:center;justify-content:space-between;cursor:pointer;text-align:left;">
+              <div>
+                <div style="font-size:14px;font-weight:900;color:#0f172a;">Day ${idx + 1} · ${esc((dy.dateStr || '').split(' ')[0])}</div>
+                <div style="font-size:11px;font-weight:700;color:#64748b;margin-top:2px;">目前共有 ${count} 站行程</div>
+              </div>
+              <span style="background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe;padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:900;">⇄ 對調</span>
+            </button>
+          `;
+        }).join('')}
       </div>
     `;
+    const footHtml = `<button type="button" class="sip-btn-cancel" data-act="close-modal">取消</button>`;
+
+    mountOrUpdateModal({
+      key: 'swap-day',
+      maxWidth: '400px',
+      headStyle: 'background:linear-gradient(135deg,#2563eb,#1d4ed8);',
+      headHtml,
+      bodyHtml,
+      footHtml,
+      footStyle: 'justify-content:flex-end;'
+    });
   }
 
   // ==========================================================================
@@ -3503,7 +3587,7 @@
     const gal = getSpotGalleryData(targetObj);
     if (!gal.slides || gal.slides.length === 0) return;
 
-    lockScroll();
+    lockScroll(true);
     state.lightbox = {
       dayIdx,
       itemIdx,
