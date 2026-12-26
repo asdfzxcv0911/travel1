@@ -1342,6 +1342,10 @@
         padding-left: 34px;
         padding-right: 4px;
       }
+      /* 唯讀模式 0 分鐘且無步驟時的緊湊間距 */
+      .sip-transit-gap {
+        height: 8px;
+      }
       @media (min-width: 640px) {
         .sip-transit-row { padding-left: 40px; }
       }
@@ -1372,6 +1376,13 @@
         white-space: nowrap;
         box-shadow: 0 2px 6px rgba(15, 23, 42, 0.05);
         transition: transform 0.14s ease, box-shadow 0.14s ease;
+      }
+      .sip-transit-pill.sip-zero-edit {
+        background: #f8fafc !important;
+        border-style: dashed !important;
+        border-color: #cbd5e1 !important;
+        color: #64748b !important;
+        box-shadow: none !important;
       }
       .sip-transit-pill:hover {
         transform: translateY(-1px) scale(1.02);
@@ -2532,50 +2543,65 @@
           });
         }
         if (item.memo && item.memo !== false) {
-          pills.push(`<button type="button" class="sip-pill sip-pill-memo sip-pill-btn" data-act="open-memo" data-day="${dayIdx}" data-idx="${idx}">📝 筆記</button>`);
+          pills.push(`<button type="button" class="sip-pill sip-pill-btn sip-pill-memo" data-act="open-memo" data-day="${dayIdx}" data-idx="${idx}">📝 筆記</button>`);
         }
         if (item.link && item.link !== false) {
-          pills.push(`<a href="${esc(item.link)}" target="_blank" rel="noopener noreferrer" class="sip-pill sip-pill-link sip-pill-btn">🔗 連結</a>`);
+          pills.push(`<a href="${esc(item.link)}" target="_blank" rel="noopener noreferrer" class="sip-pill sip-pill-link">🔗 連結</a>`);
         }
-
         const shopMatch = getShoppingMatchInfo(item.activity);
         if (shopMatch) {
-          const shopLbl = shopMatch.allDone
+          const shopLabel = shopMatch.allDone
             ? `✅ 本站已買齊 (${shopMatch.total}/${shopMatch.total})`
             : `🛍️ 本站必買 (${shopMatch.unchecked})`;
-          pills.push(`
-            <button type="button" class="sip-pill sip-pill-shop sip-pill-btn ${shopMatch.allDone ? 'sip-done' : ''}"
-                    data-act="open-haul" data-activity="${esc(item.activity)}">
-              ${esc(shopLbl)}
-            </button>
-          `);
+          pills.push(`<button type="button" class="sip-pill sip-pill-btn sip-pill-shop ${shopMatch.allDone ? 'sip-done' : ''}" data-act="open-haul" data-activity="${esc(item.activity)}">${esc(shopLabel)}</button>`);
         }
 
-        // 交通接軌列
+        // 交通接軌列（方案 A：0 分鐘且無轉乘步驟時，唯讀/總行程自動隱藏並保留緊湊間距；編輯模式顯示淡灰提示）
         let transitRowHtml = '';
         if (!isLast) {
           const tr = transits[idx] || { method: '地鐵/捷運', duration: 0, steps: [] };
+          const durMins = Math.max(0, parseInt(tr.duration, 10) || 0);
           const meta = getTransitMeta(tr.method, tr.customMethod);
-          const stepCount = Array.isArray(tr.steps) ? tr.steps.filter(s => s && s.text).length : 0;
+          const stepCount = Array.isArray(tr.steps) ? tr.steps.filter(s => s && String(s.text || '').trim()).length : 0;
+          const isZeroHidden = durMins <= 0 && stepCount === 0;
 
-          transitRowHtml = `
-            <div class="sip-transit-row">
-              <div class="sip-transit-rail" style="border-left-color:${meta.border};"></div>
-              <button type="button" class="sip-transit-pill"
-                      data-act="${isSingleDayEdit ? 'open-transit-edit' : 'open-transit-view'}"
-                      data-day="${dayIdx}" data-idx="${idx}"
-                      style="background:${meta.bg};border-color:${meta.border};color:${meta.color};">
-                <span>${meta.icon}</span>
-                <span>${esc(meta.label)}</span>
-                <span class="sip-transit-dur sip-tnum">${esc(formatDur(tr.duration))}</span>
-                ${stepCount > 0 ? `<span style="opacity:0.85;">· ${stepCount}步驟</span>` : ''}
-                <span style="opacity:0.75;">${isSingleDayEdit ? '✏️' : '▸'}</span>
-              </button>
-              ${isSingleDayEdit ? `
+          if (isZeroHidden && !isSingleDayEdit) {
+            transitRowHtml = `<div class="sip-transit-gap"></div>`;
+          } else if (isZeroHidden && isSingleDayEdit) {
+            transitRowHtml = `
+              <div class="sip-transit-row">
+                <div class="sip-transit-rail" style="border-left-color:#e2e8f0;"></div>
+                <button type="button" class="sip-transit-pill sip-zero-edit"
+                        data-act="open-transit-edit"
+                        data-day="${dayIdx}" data-idx="${idx}"
+                        title="0 分鐘且無步驟，於唯讀預覽與 PDF 自動隱藏（點此編輯）">
+                  <span>⚪</span>
+                  <span>無移動 · 預覽隱藏</span>
+                  <span style="opacity:0.75;">✏️</span>
+                </button>
                 <button type="button" class="sip-insert-btn" data-act="insert-after" data-day="${dayIdx}" data-idx="${idx}">＋ 插入一站</button>
-              ` : ''}
-            </div>
-          `;
+              </div>
+            `;
+          } else {
+            transitRowHtml = `
+              <div class="sip-transit-row">
+                <div class="sip-transit-rail" style="border-left-color:${meta.border};"></div>
+                <button type="button" class="sip-transit-pill"
+                        data-act="${isSingleDayEdit ? 'open-transit-edit' : 'open-transit-view'}"
+                        data-day="${dayIdx}" data-idx="${idx}"
+                        style="background:${meta.bg};border-color:${meta.border};color:${meta.color};">
+                  <span>${meta.icon}</span>
+                  <span>${esc(meta.label)}</span>
+                  ${durMins > 0 ? `<span class="sip-transit-dur sip-tnum">${esc(formatDur(durMins))}</span>` : ''}
+                  ${stepCount > 0 ? `<span style="opacity:0.85;">· ${stepCount}步驟</span>` : ''}
+                  <span style="opacity:0.75;">${isSingleDayEdit ? '✏️' : '▸'}</span>
+                </button>
+                ${isSingleDayEdit ? `
+                  <button type="button" class="sip-insert-btn" data-act="insert-after" data-day="${dayIdx}" data-idx="${idx}">＋ 插入一站</button>
+                ` : ''}
+              </div>
+            `;
+          }
         }
 
         return `
@@ -3194,7 +3220,7 @@
     const day = vm.tripData?.itinerary?.[state.modalDayIdx];
     const fromSpot = day?.items?.[state.modalItemIdx]?.activity || '起點';
     const toSpot = day?.items?.[state.modalItemIdx + 1]?.activity || '終點';
-    const durPresets = [5, 10, 15, 20, 30, 45, 60, 90, 120];
+    const durPresets = [0, 5, 10, 15, 20, 30, 45, 60, 90, 120];
 
     const headHtml = `
       <div style="min-width:0;">
@@ -3243,7 +3269,7 @@
         <div class="sip-preset-row">
           ${durPresets.map(m => `
             <button type="button" class="sip-preset-pill ${Number(d.duration) === m ? 'sip-active' : ''}" data-act="pick-tr-dur" data-val="${m}">
-              ${formatDur(m)}
+              ${m === 0 ? '0分 (隱藏)' : formatDur(m)}
             </button>
           `).join('')}
         </div>
