@@ -1240,6 +1240,28 @@
         justify-content: center;
         text-align: center;
         gap: 3px;
+      }
+      .sfp-dur-text {
+        font-size: 11px;
+        font-weight: 800;
+        color: #64748b;
+        white-space: nowrap;
+      }
+      .sfp-arc-svg {
+        width: 100%;
+        height: 28px;
+        display: block;
+      }
+      .sfp-craft-pill {
+        font-size: 10px;
+        font-weight: 800;
+        color: #64748b;
+        background: #f1f5f9;
+        padding: 1px 7px;
+        border-radius: 999px;
+        white-space: nowrap;
+      }
+
       /* 快捷動作列（🌐 線上報到 / 🔍 航班動態 / 🔐 訂單編號 / 🎫 登機證，4 格並排零擠壓） */
       .sfp-quick-actions {
         display: grid;
@@ -1797,14 +1819,6 @@
     window.scrollTo(0, state.savedScrollY || 0);
   }
 
-  function unlockScroll() {
-    if (!state.scrollLocked) return;
-    if (state.modalFlightIdx !== null || state.tagModalIdx !== null) return;
-    state.scrollLocked = false;
-    document.body.style.overflow = state.bodyPrevOverflow || '';
-    document.documentElement.style.overflow = state.htmlPrevOverflow || '';
-  }
-
   function closeAllModals() {
     state.modalFlightIdx = null;
     state.tagModalIdx = null;
@@ -1894,6 +1908,28 @@
     const hasGroups = Boolean(groupCtx.hasGroups);
     const allGroups = Array.isArray(groupCtx.groups) ? groupCtx.groups : [];
     const allowMove = groupCtx.allowMove !== false;
+    const groupName = getFlightGroupName(flight);
+    const gc = getGroupColor(groupName, allGroups);
+
+    // 多組同行頂部組別識別色條（單組未設分組時自動隱藏）
+    const groupRibbonHtml = hasGroups
+      ? `
+        <div class="sfp-group-ribbon" style="background:${gc.bg};border-bottom-color:${gc.border};color:${gc.text};">
+          <div class="sfp-group-ribbon-left">
+            <span class="sfp-group-dot" style="background:${gc.solid};"></span>
+            <span class="sfp-group-name">${esc(groupName)}</span>
+            ${paxList.length > 0 ? `<span class="sfp-group-pax-cnt">· ${paxList.length}人</span>` : ''}
+          </div>
+          ${(!isModal && vm.isEditor) ? `
+            <button type="button" class="sfp-group-tag-btn" data-act="open-tag" data-idx="${idx}"
+                    style="border-color:${gc.border};color:${gc.text};" title="修改此航班所屬組別">
+              🏷️ 改組別
+            </button>
+          ` : ''}
+        </div>
+      `
+      : '';
+
     // 編輯模式右上角按鈕（新增 📋 複製航班鈕，供不同家庭搭同班機快速建立）
     const editToolsHtml = (!isModal && vm.isEditor)
       ? `
@@ -1969,6 +2005,15 @@
             <span>🖼️ 航班憑證與截圖 (${imgList.length})</span>
             <span style="font-size:10px;color:#94a3b8;">點擊放大</span>
           </div>
+          <div class="sfp-thumb-row">
+            ${imgList.map((src, imgIdx) => `
+              <img src="${esc(src)}" class="sfp-thumb-img" data-act="open-img" data-idx="${idx}" data-img-idx="${imgIdx}" alt="航班憑證" />
+            `).join('')}
+          </div>
+        </div>
+      `
+      : '';
+
     // 旅客資訊列（支援方式 2 開頭打碼隱藏姓名）
     let paxSectionHtml = '';
     if (paxList.length > 0) {
