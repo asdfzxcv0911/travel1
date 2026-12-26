@@ -537,27 +537,41 @@
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: 8px;
-        margin-bottom: 12px;
+      /* 頂部標題列（方案 A 緊湊整合：標題 ＋ 卡片/店家切換 ＋ 新增鈕） */
+      .ssp-topbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        margin-bottom: 8px;
         padding: 0 2px;
+      }
+      .ssp-title-group {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        min-width: 0;
+        flex: 1;
       }
       .ssp-title {
         margin: 0;
-        font-size: 18px;
+        font-size: 16.5px;
         font-weight: 900;
         color: #0f172a;
         display: flex;
         align-items: center;
-        gap: 6px;
+        gap: 4px;
         white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
       }
       @media (min-width: 520px) {
-        .ssp-title { font-size: 21px; }
+        .ssp-title { font-size: 19.5px; }
       }
       .ssp-top-actions {
         display: flex;
         align-items: center;
-        gap: 6px;
+        gap: 5px;
         flex-shrink: 0;
       }
       .ssp-desktop-only { display: none; }
@@ -568,13 +582,13 @@
       }
 
       .ssp-btn-ghost {
-        height: 33px;
+        height: 29px;
         border: 1.5px solid #cbd5e1;
         background: #ffffff;
         color: #334155;
-        border-radius: 11px;
-        padding: 0 10px;
-        font-size: 12px;
+        border-radius: 10px;
+        padding: 0 8px;
+        font-size: 11.5px;
         font-weight: 800;
         cursor: pointer;
         display: inline-flex;
@@ -582,7 +596,7 @@
         justify-content: center;
         gap: 4px;
         white-space: nowrap;
-        box-shadow: 0 2px 6px rgba(15, 23, 42, 0.05);
+        box-shadow: 0 2px 5px rgba(15, 23, 42, 0.05);
         transition: all 0.14s ease;
       }
       .ssp-btn-ghost:hover { background: #f1f5f9; }
@@ -593,21 +607,21 @@
       }
 
       .ssp-btn-add {
-        height: 33px;
+        height: 29px;
         border: none;
         background: linear-gradient(135deg, #ec4899, #db2777);
         color: #ffffff;
-        border-radius: 11px;
-        padding: 0 12px;
-        font-size: 12px;
+        border-radius: 10px;
+        padding: 0 11px;
+        font-size: 11.5px;
         font-weight: 900;
         cursor: pointer;
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        gap: 4px;
+        gap: 3px;
         white-space: nowrap;
-        box-shadow: 0 4px 12px rgba(219, 39, 119, 0.28);
+        box-shadow: 0 3px 10px rgba(219, 39, 119, 0.26);
         transition: transform 0.14s ease, filter 0.14s ease;
       }
       .ssp-btn-add:hover { filter: brightness(1.06); transform: translateY(-1px); }
@@ -618,7 +632,7 @@
         border: 1.5px solid #f9a8d4;
         border-radius: 16px;
         padding: 10px 14px;
-        margin-bottom: 14px;
+        margin-bottom: 12px;
         display: flex;
         flex-wrap: wrap;
         align-items: center;
@@ -646,15 +660,15 @@
       .ssp-settings-panel {
         background: #ffffff;
         border: 1.5px solid #e2e8f0;
-        border-radius: 16px;
-        padding: 11px 14px;
-        margin-bottom: 12px;
-        box-shadow: 0 8px 22px rgba(15, 23, 42, 0.06);
+        border-radius: 14px;
+        padding: 9px 12px;
+        margin-bottom: 9px;
+        box-shadow: 0 6px 18px rgba(15, 23, 42, 0.06);
         display: flex;
         flex-wrap: wrap;
         align-items: center;
         justify-content: space-between;
-        gap: 10px;
+        gap: 8px;
         animation: sspPop 0.16s ease-out;
       }
       .ssp-settings-note {
@@ -675,72 +689,94 @@
       }
       .ssp-raw-link:hover { background: #e2e8f0; }
 
-      /* 動態小計儀表板 */
+      /* 方案 A：精緻緊湊莓紅漸層進度條（大幅瘦身省空間） */
       .ssp-dash {
-        background: linear-gradient(135deg, #831843 0%, #be185d 56%, #db2777 100%);
+        background: linear-gradient(135deg, #9d174d 0%, #be185d 55%, #db2777 100%);
         color: #ffffff;
-        border-radius: 22px;
-        padding: 15px 16px;
-        margin-bottom: 12px;
-        box-shadow: 0 12px 28px rgba(157, 23, 77, 0.22);
+        border-radius: 17px;
+        padding: 9px 12px;
+        margin-bottom: 9px;
+        box-shadow: 0 8px 20px rgba(157, 23, 77, 0.2);
         border: 1px solid rgba(255, 255, 255, 0.14);
       }
       .ssp-dash-top {
         display: flex;
-        align-items: flex-start;
+        align-items: center;
         justify-content: space-between;
-        gap: 10px;
+        gap: 8px;
       }
-      .ssp-dash-left { min-width: 0; }
-      .ssp-dash-label {
-        font-size: 11.5px;
+      .ssp-dash-left { min-width: 0; flex: 1; }
+      .ssp-dash-amt-row {
+        display: flex;
+        align-items: baseline;
+        flex-wrap: wrap;
+        gap: 5px;
+      }
+      .ssp-dash-twd {
+        font-size: 19px;
         font-weight: 900;
-        color: rgba(255, 255, 255, 0.9);
+        color: #fef08a;
+        line-height: 1.05;
+        font-variant-numeric: tabular-nums;
+      }
+      @media (min-width: 520px) {
+        .ssp-dash-twd { font-size: 21px; }
+      }
+      .ssp-dash-foreign {
+        font-size: 11px;
+        font-weight: 800;
+        color: rgba(255, 255, 255, 0.88);
+        font-variant-numeric: tabular-nums;
+      }
+      .ssp-dash-meta {
+        font-size: 10.5px;
+        font-weight: 800;
+        color: rgba(255, 255, 255, 0.88);
+        margin-top: 3px;
+        line-height: 1.25;
+        font-variant-numeric: tabular-nums;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .ssp-dash-actions {
         display: flex;
         align-items: center;
         flex-wrap: wrap;
-        gap: 6px;
-      }
-      .ssp-dash-twd {
-        font-size: 26px;
-        font-weight: 900;
-        color: #fef08a;
-        line-height: 1.15;
-        margin-top: 3px;
-        font-variant-numeric: tabular-nums;
-      }
-      .ssp-dash-foreign {
-        font-size: 12px;
-        font-weight: 800;
-        color: rgba(255, 255, 255, 0.92);
-        margin-top: 2px;
-        font-variant-numeric: tabular-nums;
-      }
-      .ssp-dash-right {
-        text-align: right;
+        justify-content: flex-end;
+        gap: 5px;
         flex-shrink: 0;
       }
-      .ssp-dash-count {
-        font-size: 18px;
-        font-weight: 900;
+      .ssp-dash-btn {
+        border: 1px solid rgba(255, 255, 255, 0.34);
+        background: rgba(255, 255, 255, 0.18);
+        backdrop-filter: blur(4px);
         color: #ffffff;
-        line-height: 1.1;
-        font-variant-numeric: tabular-nums;
-      }
-      .ssp-dash-sub {
-        font-size: 10.5px;
-        font-weight: 800;
-        color: rgba(255, 255, 255, 0.82);
-        margin-top: 2px;
+        border-radius: 9px;
+        padding: 4px 8px;
+        font-size: 11px;
+        font-weight: 900;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
         white-space: nowrap;
+        transition: background 0.14s ease;
       }
+      .ssp-dash-btn:hover { background: rgba(255, 255, 255, 0.3); }
+      .ssp-dash-btn.ssp-yellow {
+        background: #fde047;
+        border-color: #fde047;
+        color: #0f172a;
+      }
+      .ssp-dash-btn.ssp-yellow:hover { background: #facc15; }
       .ssp-prog-track {
         width: 100%;
-        height: 7px;
+        height: 4px;
         border-radius: 999px;
-        background: rgba(255, 255, 255, 0.22);
+        background: rgba(255, 255, 255, 0.25);
         overflow: hidden;
-        margin-top: 11px;
+        margin-top: 8px;
       }
       .ssp-prog-fill {
         height: 100%;
@@ -748,49 +784,13 @@
         background: linear-gradient(90deg, #fde047, #6ee7b7);
         transition: width 0.3s ease;
       }
-      .ssp-dash-actions {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 7px;
-        margin-top: 11px;
-      }
-      .ssp-dash-btn {
-        border: 1px solid rgba(255, 255, 255, 0.32);
-        background: rgba(255, 255, 255, 0.16);
-        backdrop-filter: blur(4px);
-        color: #ffffff;
-        border-radius: 10px;
-        padding: 6px 11px;
-        font-size: 11.5px;
-        font-weight: 900;
-        cursor: pointer;
-        display: inline-flex;
-        align-items: center;
-        gap: 4px;
-        white-space: nowrap;
-        transition: background 0.14s ease;
-      }
-      .ssp-dash-btn:hover { background: rgba(255, 255, 255, 0.28); }
-      .ssp-dash-btn.ssp-yellow {
-        background: #fde047;
-        border-color: #fde047;
-        color: #0f172a;
-      }
-      .ssp-dash-btn.ssp-yellow:hover { background: #facc15; }
 
-      /* 雙視圖切換 ＋ 篩選列 */
-      .ssp-controls-row {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-        margin-bottom: 10px;
-      }
+      /* 雙視圖切換膠囊（整合至頂部標題列） ＋ 緊湊篩選列 */
       .ssp-seg-toggle {
         display: inline-flex;
         background: #e2e8f0;
-        padding: 3px;
-        border-radius: 12px;
+        padding: 2px;
+        border-radius: 9px;
         gap: 2px;
         flex-shrink: 0;
       }
@@ -798,9 +798,9 @@
         border: none;
         background: transparent;
         color: #475569;
-        border-radius: 9px;
-        padding: 5px 10px;
-        font-size: 11.5px;
+        border-radius: 7px;
+        padding: 3px 8px;
+        font-size: 11px;
         font-weight: 900;
         cursor: pointer;
         white-space: nowrap;
@@ -809,14 +809,14 @@
       .ssp-seg-opt.ssp-active {
         background: #ffffff;
         color: #0f172a;
-        box-shadow: 0 2px 6px rgba(15, 23, 42, 0.1);
+        box-shadow: 0 1px 4px rgba(15, 23, 42, 0.1);
       }
 
       .ssp-filter-scroll {
         display: flex;
-        gap: 6px;
+        gap: 5px;
         overflow-x: auto;
-        padding: 2px 2px 10px;
+        padding: 1px 2px 8px;
         scrollbar-width: none;
       }
       .ssp-filter-scroll::-webkit-scrollbar { display: none; }
@@ -825,13 +825,13 @@
         background: #ffffff;
         color: #475569;
         border-radius: 999px;
-        padding: 5px 11px;
-        font-size: 12px;
+        padding: 4px 10px;
+        font-size: 11.5px;
         font-weight: 800;
         cursor: pointer;
         white-space: nowrap;
         flex-shrink: 0;
-        box-shadow: 0 2px 5px rgba(15, 23, 42, 0.04);
+        box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04);
         transition: all 0.14s ease;
       }
       .ssp-pill.ssp-active {
@@ -2127,82 +2127,82 @@
       : [];
 
     // 計算動態儀表板標題
-    let scopeLabel = '全體購物預估總計';
+    // 計算動態儀表板標題（方案 A 精緻緊湊條）
+    let scopeLabel = '全體購物預估';
     let copyLabel = '購物清單';
     if (state.filterType === 'UNCHECKED') {
-      scopeLabel = '🛒 尚未購買小計';
+      scopeLabel = '🛒 待買預估';
       copyLabel = '待買清單';
     } else if (state.filterType === 'CHECKED') {
-      scopeLabel = '✅ 已購買小計';
+      scopeLabel = '✅ 已購小計';
       copyLabel = '已購清單';
     } else if (state.filterType === 'OWNER') {
       scopeLabel = `🏷️ ${state.filterValue} 代購小計`;
       copyLabel = `代購清單（${state.filterValue}）`;
     } else if (state.filterType === 'STORE') {
       const sName = state.filterValue === '__NONE__' ? '未指定店家' : state.filterValue;
-      scopeLabel = `🏪 ${sName} 掃貨小計`;
+      scopeLabel = `🏪 ${sName} 掃貨`;
       copyLabel = `${sName} 掃貨清單`;
     }
 
-    const foreignLineHtml = stats.foreignEntries.length > 0
-      ? `<div class="ssp-dash-foreign">外幣小計：${esc(stats.foreignEntries.map(([c, amt]) => fmtCurrency(amt, c)).join(' ＋ '))}</div>`
+    const foreignSummaryStr = stats.foreignEntries.length > 0
+      ? stats.foreignEntries.map(([c, amt]) => fmtCurrency(amt, c)).join(' ＋ ')
+      : '';
+    const foreignInlineHtml = foreignSummaryStr
+      ? `<span class="ssp-dash-foreign">(${esc(foreignSummaryStr)})</span>`
       : '';
 
-    const copyBtnText = state.filterType === 'OWNER'
-      ? `📋 複製「${state.filterValue}」LINE 請款`
-      : '📋 複製目前清單明細';
+    const copyBtnShort = state.filterType === 'OWNER' ? '📋 請款' : '📋 複製';
 
     const dashHtml = allItems.length > 0
       ? `
         <div class="ssp-dash">
           <div class="ssp-dash-top">
             <div class="ssp-dash-left">
-              <div class="ssp-dash-label">${esc(scopeLabel)}</div>
-              <div class="ssp-dash-twd">${esc(fmtCurrency(stats.totalTWD, 'TWD'))}</div>
-              ${foreignLineHtml}
+              <div class="ssp-dash-amt-row">
+                <span class="ssp-dash-twd">${esc(fmtCurrency(stats.totalTWD, 'TWD'))}</span>
+                ${foreignInlineHtml}
+              </div>
+              <div class="ssp-dash-meta">
+                ${esc(scopeLabel)} · 已買 ${stats.checkedCount}/${stats.totalCount} (${stats.pct}%)
+              </div>
             </div>
-            <div class="ssp-dash-right">
-              <div class="ssp-dash-count">${stats.checkedCount} / ${stats.totalCount}</div>
-              <div class="ssp-dash-sub">已購進度 ${stats.pct}%</div>
-            </div>
+            ${filteredItems.length > 0 ? `
+              <div class="ssp-dash-actions">
+                <button type="button" class="ssp-dash-btn ${state.filterType === 'OWNER' ? 'ssp-yellow' : ''}"
+                        data-act="copy-summary" data-header="${esc(copyLabel)}"
+                        title="${state.filterType === 'OWNER' ? `複製「${esc(state.filterValue)}」LINE 請款明細` : '複製目前清單明細'}">
+                  ${copyBtnShort}
+                </button>
+                ${unsyncedChecked.length > 0 ? `
+                  <button type="button" class="ssp-dash-btn ssp-yellow" data-act="batch-sync-expense" title="將已購商品批次轉入花費">
+                    💸 入帳(${unsyncedChecked.length})
+                  </button>
+                ` : ''}
+              </div>
+            ` : ''}
           </div>
           <div class="ssp-prog-track"><div class="ssp-prog-fill" style="width:${stats.pct}%;"></div></div>
-          ${filteredItems.length > 0 ? `
-            <div class="ssp-dash-actions">
-              <button type="button" class="ssp-dash-btn ${state.filterType === 'OWNER' ? 'ssp-yellow' : ''}"
-                      data-act="copy-summary" data-header="${esc(copyLabel)}">
-                ${esc(copyBtnText)}
-              </button>
-              ${unsyncedChecked.length > 0 ? `
-                <button type="button" class="ssp-dash-btn ssp-yellow" data-act="batch-sync-expense">
-                  💸 批次轉入花費 (${unsyncedChecked.length})
-                </button>
-              ` : ''}
-            </div>
-          ` : ''}
         </div>
       `
       : '';
 
-    // 雙視圖切換與篩選列
+    // 視圖切換整合進標題列，下方僅保留單行緊湊篩選膠囊
+    const viewToggleHtml = allItems.length > 0
+      ? `
+        <div class="ssp-seg-toggle">
+          <button type="button" class="ssp-seg-opt ${state.viewMode === 'cards' ? 'ssp-active' : ''}" data-act="view-mode" data-mode="cards">🗂️ 卡片</button>
+          <button type="button" class="ssp-seg-opt ${state.viewMode === 'stores' ? 'ssp-active' : ''}" data-act="view-mode" data-mode="stores">🏪 店家</button>
+        </div>
+      `
+      : '';
+
     let controlsHtml = '';
     if (allItems.length > 0) {
       const uncheckedTotal = allItems.filter(i => !i.isChecked).length;
       const checkedTotal = allItems.filter(i => i.isChecked).length;
 
       controlsHtml = `
-        <div class="ssp-controls-row">
-          <div class="ssp-seg-toggle">
-            <button type="button" class="ssp-seg-opt ${state.viewMode === 'cards' ? 'ssp-active' : ''}" data-act="view-mode" data-mode="cards">
-              🗂️ 清單卡片
-            </button>
-            <button type="button" class="ssp-seg-opt ${state.viewMode === 'stores' ? 'ssp-active' : ''}" data-act="view-mode" data-mode="stores">
-              🏪 依店家分組
-            </button>
-          </div>
-          <span style="font-size:11px;font-weight:800;color:#64748b;white-space:nowrap;">顯示 ${filteredItems.length} 件</span>
-        </div>
-
         <div class="ssp-filter-scroll">
           <button type="button" class="ssp-pill ${state.filterType === 'ALL' ? 'ssp-active' : ''}" data-act="filter" data-ftype="ALL">
             📋 全部 (${allItems.length})
@@ -2277,7 +2277,10 @@
 
     setStageHtml(stage, `
       <div class="ssp-topbar">
-        <h2 class="ssp-title">🛍️ 必買伴手禮 ＆ 代購</h2>
+        <div class="ssp-title-group">
+          <h2 class="ssp-title">🛍️ 必買清單</h2>
+          ${viewToggleHtml}
+        </div>
         ${topActionsHtml}
       </div>
       ${settingsPanelHtml}
