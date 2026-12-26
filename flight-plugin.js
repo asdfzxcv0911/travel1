@@ -3,15 +3,15 @@
  * 智慧旅遊計畫 - 航班登機證專業美化獨立外掛 (flight-plugin.js)
  * 架構：IIFE + Vue 3 Instance Safe Hooking + Non-Invasive Isolated DOM
  * 特點：完全不修改 index.html / travel-plugin.js / transport-plugin.js / hotel-plugin.js
- * 內含 7 大專業旅遊 App 功能與零閃爍體驗：
+ * 內含 8 大專業旅遊 App 功能與零閃爍體驗：
  *   1. 🎨 航空公司專屬品牌漸層換膚（星宇/長榮/華航/虎航/JAL/ANA/樂桃/國泰/大韓等）
  *   2. 🎫 真實 Apple Wallet 登機證票卡（左右打孔缺口、飛行弧線、手機零亂跨行、條碼頁尾）
  *   3. 👥 多組同行智慧區隔（方案 A）：1 秒貼分組標籤、組別識別色條、頂部快篩膠囊、依組別／依時間排序
- *      （單組出遊未設標籤時完全隱藏分組介面，零多餘干擾）
- *   4. 📊 頂部 Flighty 風格全航程飛行總覽儀表板（彈性開關、預設隱藏以保持清爽）
- *   5. 🔐 獨立「機票訂單編號」隱私收納匣（僅主編者可見、自動依組別歸類合併與遮蔽）
- *   6. 📋 航班編號點擊複製 ＋ 快捷動作列（🌐 線上報到 / 🔍 航班動態 / 🎫 全螢幕登機證）
- *   7. ⚡ Vue post-flush 零閃爍同步渲染 ＋ 預覽與分享連結徹底隱藏原始卡片
+ *   4. 📋 智慧「複製航班」按鈕：一鍵複製同班機航線與時間，自動清空訂單、組別與旅客供另一家庭填寫
+ *   5. 🔐 訂單編號整合至登機證 4 格快捷列（線上報到／航班動態／訂單編號／登機證）＋ 雲端同步隱藏開關
+ *   6. 👤 旅客姓名「開頭打碼」隱藏開關（例：C•••, M••• / 王••，同步雲端保護分享連結）
+ *   7. 📊 頂部 Flighty 風格全航程飛行總覽儀表板（彈性開關、預設隱藏以保持清爽）
+ *   8. ⚡ 無閃爍全螢幕登機證滑動優化 ＋ Vue post-flush 零閃爍同步渲染
  * ============================================================================
  */
 (() => {
@@ -22,7 +22,7 @@
   window.__SMART_FLIGHT_PLUGIN_LOADED__ = true;
 
   // ==========================================================================
-  // 1. 外掛獨立狀態管理（偏好設定存放於 localStorage，分組標籤直接存入航班物件同步雲端）
+  // 1. 外掛獨立狀態管理（顯示偏好存於 localStorage，分組與分享隱私設定同步雲端）
   // ==========================================================================
   const PREF_KEY = 'smarttravel_flight_prefs_v1';
 
@@ -51,16 +51,12 @@
         const parsed = JSON.parse(raw);
         return {
           showOverview: Boolean(parsed.showOverview),
-          showOrderVault: Boolean(parsed.showOrderVault),
-          maskOrderNo: Boolean(parsed.maskOrderNo),
           sortMode: parsed.sortMode === 'time' ? 'time' : 'group'
         };
       }
     } catch (e) {}
     return {
       showOverview: false,   // 航程總覽預設關閉，保持畫面清爽
-      showOrderVault: false, // 訂單編號收納匣預設關閉，需要時一鍵展開
-      maskOrderNo: false,    // 訂單編號隱私遮蔽開關
       sortMode: 'group'      // 'group' (依組別) | 'time' (依出發時間)
     };
   }
@@ -69,8 +65,6 @@
     try {
       localStorage.setItem(PREF_KEY, JSON.stringify({
         showOverview: state.showOverview,
-        showOrderVault: state.showOrderVault,
-        maskOrderNo: state.maskOrderNo,
         sortMode: state.sortMode
       }));
     } catch (e) {}
@@ -82,14 +76,14 @@
     vm: null,
     proMode: true,                     // 編輯模式下的暫時檢視切換（預覽/分享一律強制為 true）
     showOverview: savedPrefs.showOverview,
-    showOrderVault: savedPrefs.showOrderVault,
-    maskOrderNo: savedPrefs.maskOrderNo,
     activeGroup: 'ALL',                // 'ALL' 或組別名稱
     sortMode: savedPrefs.sortMode,     // 'group' | 'time'
     settingsOpen: false,               // 編輯模式右上角「⚙️ 顯示設定」展開狀態
+    openOrderCards: {},                // 記錄展開訂單編號的登機證 { [flightKey]: true }
     modalFlightIdx: null,              // 全螢幕登機證檢視索引 (null 表示關閉)
     tagModalIdx: null,                 // 🏷️ 分組標籤快編視窗索引 (null 表示關閉)
     scrollLocked: false,
+    savedScrollY: 0,
     microQueued: false,
     lastStageHtml: '',
     toastTimer: null,
@@ -310,10 +304,46 @@
     }
   }
 
-  function maskCode(code) {
-    const s = String(code || '').trim();
-    if (s.length <= 4) return '••••';
-    return `${s.slice(0, 2)}${'•'.repeat(Math.max(3, s.length - 4))}${s.slice(-2)}`;
+  /**
+   * 方式 2：旅客姓名開頭打碼（例：CHEN, MING -> C•••, M•••；王大明 -> 王••）
+   */
+  function maskPaxName(rawName) {
+    const str = String(rawName || '').trim();
+    if (!str) return '•••';
+    return str
+      .split(/([\s,，、]+)/)
+      .map(part => {
+        if (!part || /^[\s,，、]+$/.test(part)) return part;
+        const chars = Array.from(part);
+        const dots = '•'.repeat(Math.min(3, Math.max(2, chars.length - 1)));
+        return chars[0] + dots;
+      })
+      .join('');
+  }
+
+  /**
+   * 讀取／切換雲端同步的分享隱私開關（hideOrderNo / hidePaxName）
+   */
+  function getPrivacyFlags() {
+    const p = state.vm?.tripData?.flightPrivacy;
+    return {
+      hideOrderNo: Boolean(p && p.hideOrderNo),
+      hidePaxName: Boolean(p && p.hidePaxName)
+    };
+  }
+
+  function togglePrivacyFlag(key) {
+    const vm = state.vm;
+    if (!vm || !vm.isEditor || !vm.tripData) return false;
+    if (!vm.tripData.flightPrivacy || typeof vm.tripData.flightPrivacy !== 'object') {
+      vm.tripData.flightPrivacy = { hideOrderNo: false, hidePaxName: false };
+    }
+    const nextVal = !Boolean(vm.tripData.flightPrivacy[key]);
+    vm.tripData.flightPrivacy[key] = nextVal;
+    if (key === 'hideOrderNo' && nextVal) {
+      state.openOrderCards = {};
+    }
+    return nextVal;
   }
 
   function parseDateObj(dateStr) {
@@ -452,33 +482,6 @@
     }
 
     return { routeChain, countdown };
-  }
-
-  /**
-   * 彙整「機票訂單編號」：同組別的相同訂單號自動合併去回程，多組分明不混雜
-   */
-  function collectOrderGroups(flights, hasGroups) {
-    const map = new Map();
-    (flights || []).forEach((f, idx) => {
-      const raw = String(f.orderNo || '').trim();
-      if (!raw) return;
-      const groupName = hasGroups ? getFlightGroupName(f) : '';
-      const key = `${groupName}::${raw.toUpperCase()}`;
-      const segLabel = `${f.bound || `第${idx + 1}段`}${f.depCode && f.arrCode ? ` ${f.depCode.toUpperCase()}➔${f.arrCode.toUpperCase()}` : ''}`;
-      if (!map.has(key)) {
-        map.set(key, {
-          groupName,
-          orderNo: raw,
-          airline: cleanAirlineName(f.airline),
-          segments: [segLabel]
-        });
-      } else {
-        const entry = map.get(key);
-        if (!entry.segments.includes(segLabel)) entry.segments.push(segLabel);
-        if (!entry.airline && f.airline) entry.airline = cleanAirlineName(f.airline);
-      }
-    });
-    return Array.from(map.values());
   }
 
   /**
@@ -897,119 +900,98 @@
         color: #cbd5e1;
       }
 
-      /* 2. 獨立「機票訂單編號」隱私收納匣（僅主編者可見、支援分組標章） */
-      .sfp-order-vault {
+      /* 2. 編輯者快速分享隱私列（🔐 隱藏訂單 / 👤 隱藏姓名，同步雲端） */
+      .sfp-privacy-bar {
         background: #ffffff;
         border: 1.5px solid #e2e8f0;
-        border-radius: 18px;
-        overflow: hidden;
-        margin-bottom: 14px;
-        box-shadow: 0 6px 18px rgba(15, 23, 42, 0.05);
-      }
-      .sfp-vault-head {
-        background: #f8fafc;
-        padding: 10px 14px;
-        border-bottom: 1px solid #e2e8f0;
+        border-radius: 16px;
+        padding: 7px 10px;
+        margin-bottom: 10px;
         display: flex;
-        flex-wrap: wrap;
         align-items: center;
         justify-content: space-between;
-        gap: 8px;
-      }
-      .sfp-vault-title {
-        display: flex;
-        align-items: center;
-        flex-wrap: wrap;
         gap: 6px;
-        font-size: 13px;
+        box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+      }
+      .sfp-privacy-lbl {
+        font-size: 11px;
         font-weight: 900;
-        color: #0f172a;
-      }
-      .sfp-vault-badge {
-        font-size: 10.5px;
-        font-weight: 800;
         color: #64748b;
-        background: #e2e8f0;
-        padding: 2px 8px;
-        border-radius: 999px;
         white-space: nowrap;
+        flex-shrink: 0;
       }
-      .sfp-vault-controls {
+      .sfp-privacy-btns {
         display: flex;
         align-items: center;
-        gap: 6px;
+        gap: 5px;
+        flex-wrap: wrap;
+        justify-content: flex-end;
       }
-      .sfp-vault-mask-btn {
-        border: 1px solid #cbd5e1;
-        background: #ffffff;
-        color: #334155;
-        border-radius: 8px;
+      .sfp-priv-btn {
+        border: 1.5px solid #e2e8f0;
+        background: #f8fafc;
+        color: #475569;
+        border-radius: 10px;
         padding: 4px 9px;
         font-size: 11px;
-        font-weight: 800;
+        font-weight: 900;
         cursor: pointer;
         white-space: nowrap;
+        transition: all 0.14s ease;
       }
-      .sfp-vault-mask-btn:hover { background: #f1f5f9; }
-      .sfp-vault-body {
-        padding: 10px 14px;
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
+      .sfp-priv-btn:hover { background: #f1f5f9; }
+      .sfp-priv-btn.sfp-priv-on {
+        background: #0f172a;
+        border-color: #0f172a;
+        color: #fef08a;
+        box-shadow: 0 2px 6px rgba(15, 23, 42, 0.18);
       }
-      .sfp-order-row {
+
+      /* 登機證內展開的訂單編號條 */
+      .sfp-order-reveal {
+        margin-top: 9px;
         background: #f8fafc;
-        border: 1px solid #e2e8f0;
-        border-radius: 12px;
-        padding: 9px 11px;
+        border: 1.5px solid #cbd5e1;
+        border-radius: 13px;
+        padding: 8px 11px;
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: 10px;
+        gap: 8px;
       }
-      .sfp-order-info {
-        flex: 1;
-        min-width: 0;
-      }
-      .sfp-order-meta-line {
+      .sfp-order-reveal-left {
         display: flex;
         align-items: center;
-        flex-wrap: wrap;
-        gap: 5px;
-        margin-bottom: 3px;
+        gap: 7px;
+        min-width: 0;
+        flex: 1;
       }
-      .sfp-vault-group-chip {
-        display: inline-flex;
-        align-items: center;
-        padding: 1px 7px;
-        border-radius: 6px;
-        border: 1px solid;
+      .sfp-order-reveal-lbl {
         font-size: 10.5px;
-        font-weight: 900;
-        white-space: nowrap;
-      }
-      .sfp-order-segs {
-        font-size: 11px;
         font-weight: 800;
         color: #64748b;
-        word-break: break-word;
+        white-space: nowrap;
+        flex-shrink: 0;
       }
-      .sfp-order-code {
-        font-size: 14.5px;
+      .sfp-order-reveal-code {
+        font-size: 13.5px;
         font-weight: 900;
         color: #0f172a;
         font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-        letter-spacing: 0.5px;
-        word-break: break-all;
+        letter-spacing: 0.4px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        cursor: pointer;
       }
       .sfp-copy-mini {
         border: 1.5px solid #bfdbfe;
         background: #eff6ff;
         color: #1d4ed8;
-        border-radius: 10px;
-        padding: 6px 10px;
-        font-size: 11.5px;
-        font-weight: 800;
+        border-radius: 9px;
+        padding: 4px 9px;
+        font-size: 11px;
+        font-weight: 900;
         cursor: pointer;
         white-space: nowrap;
         flex-shrink: 0;
@@ -1106,7 +1088,6 @@
       }
       .sfp-bound-pill {
         background: rgba(255, 255, 255, 0.22);
-        backdrop-filter: blur(6px);
         border: 1px solid rgba(255, 255, 255, 0.25);
         color: #ffffff;
         border-radius: 999px;
@@ -1259,38 +1240,18 @@
         justify-content: center;
         text-align: center;
         gap: 3px;
-      }
-      .sfp-dur-text {
-        font-size: 11px;
-        font-weight: 900;
-        color: #475569;
-        white-space: nowrap;
-      }
-      .sfp-arc-svg {
-        width: 100%;
-        height: 28px;
-        display: block;
-      }
-      .sfp-craft-pill {
-        font-size: 10px;
-        font-weight: 800;
-        color: #64748b;
-        background: #f1f5f9;
-        border: 1px solid #e2e8f0;
-        padding: 1px 7px;
-        border-radius: 999px;
-        white-space: nowrap;
-        max-width: 100%;
-        overflow: hidden;
-        text-overflow: ellipsis;
-      }
-
-      /* 快捷動作列（🌐 線上報到 / 🔍 航班動態 / 🎫 全螢幕登機證） */
+      /* 快捷動作列（🌐 線上報到 / 🔍 航班動態 / 🔐 訂單編號 / 🎫 登機證，4 格並排零擠壓） */
       .sfp-quick-actions {
         display: grid;
         grid-template-columns: repeat(3, minmax(0, 1fr));
-        gap: 7px;
-        margin-top: 15px;
+        gap: 6px;
+        margin-top: 14px;
+      }
+      .sfp-quick-actions.sfp-cols-4 {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+      }
+      .sfp-quick-actions.sfp-cols-2 {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
       }
       .sfp-qa-btn {
         text-decoration: none;
@@ -1298,20 +1259,40 @@
         background: #f8fafc;
         color: #1e293b;
         border-radius: 12px;
-        padding: 8px 4px;
-        font-size: 11.5px;
+        padding: 7px 3px;
+        font-size: 11px;
         font-weight: 800;
         cursor: pointer;
         display: inline-flex;
+        flex-direction: column;
         align-items: center;
         justify-content: center;
-        gap: 4px;
+        gap: 2px;
         white-space: nowrap;
-        transition: all 0.14s ease;
+        line-height: 1.25;
+        transition: background 0.14s ease, border-color 0.14s ease, filter 0.14s ease;
+      }
+      .sfp-qa-icon {
+        font-size: 14px;
+        line-height: 1.1;
+      }
+      @media (min-width: 520px) {
+        .sfp-qa-btn {
+          flex-direction: row;
+          gap: 4px;
+          padding: 8px 6px;
+          font-size: 11.5px;
+        }
+        .sfp-qa-icon { font-size: 13px; }
       }
       .sfp-qa-btn:hover {
         background: #f1f5f9;
         border-color: #cbd5e1;
+      }
+      .sfp-qa-btn.sfp-qa-active {
+        background: #0f172a;
+        border-color: #0f172a;
+        color: #fef08a;
       }
       .sfp-qa-btn.sfp-qa-primary {
         color: #ffffff;
@@ -1504,16 +1485,14 @@
       }
 
       /* ====================================================================
-       * 彈窗遮罩（全螢幕大字體登機證 ＆ 🏷️ 分組標籤快編，全裝置正中央呈現）
+       * 彈窗遮罩（全螢幕大字體登機證 ＆ 🏷️ 分組標籤快編，無閃爍硬體加速優化）
        * z-index: 720（低於主程式大圖 z-[800]）
        * ==================================================================== */
       .sfp-backdrop {
         position: fixed;
         inset: 0;
         z-index: 720;
-        background: rgba(15, 23, 42, 0.76);
-        backdrop-filter: blur(6px);
-        -webkit-backdrop-filter: blur(6px);
+        background: rgba(15, 23, 42, 0.88);
         display: flex;
         align-items: center;
         justify-content: center;
@@ -1528,11 +1507,11 @@
         display: flex;
         flex-direction: column;
         gap: 10px;
-        animation: sfpPop 0.2s ease-out;
+        animation: sfpPop 0.18s ease-out;
       }
       @keyframes sfpPop {
-        from { opacity: 0; transform: scale(0.95) translateY(8px); }
-        to { opacity: 1; transform: scale(1) translateY(0); }
+        from { opacity: 0; transform: scale(0.96); }
+        to { opacity: 1; transform: scale(1); }
       }
       .sfp-modal-top {
         display: flex;
@@ -1540,6 +1519,7 @@
         justify-content: space-between;
         color: #ffffff;
         padding: 0 4px;
+        flex-shrink: 0;
       }
       .sfp-modal-tag {
         font-size: 12.5px;
@@ -1555,7 +1535,7 @@
         height: 34px;
         border: none;
         border-radius: 999px;
-        background: rgba(255, 255, 255, 0.18);
+        background: rgba(255, 255, 255, 0.2);
         color: #ffffff;
         font-size: 17px;
         font-weight: 900;
@@ -1564,20 +1544,29 @@
         align-items: center;
         justify-content: center;
       }
-      .sfp-modal-close:hover { background: rgba(255, 255, 255, 0.3); }
+      .sfp-modal-close:hover { background: rgba(255, 255, 255, 0.32); }
       .sfp-modal-scroll {
         overflow-y: auto;
         -webkit-overflow-scrolling: touch;
         overscroll-behavior: contain;
         touch-action: pan-y;
         border-radius: 26px;
+        transform: translateZ(0);
+        -webkit-transform: translateZ(0);
+        backface-visibility: hidden;
+        -webkit-backface-visibility: hidden;
+        isolation: isolate;
+      }
+      .sfp-modal-scroll .sfp-pass {
+        transition: none;
       }
       .sfp-modal-scroll .sfp-pass:hover {
         transform: none;
+        box-shadow: 0 12px 32px rgba(15, 23, 42, 0.1);
       }
       .sfp-modal-scroll .sfp-perf-divider::before,
       .sfp-modal-scroll .sfp-perf-divider::after {
-        background: rgba(15, 23, 42, 0.78);
+        background: #0f172a;
         border-color: transparent;
       }
       .sfp-modal-nav {
@@ -1782,10 +1771,30 @@
   function lockScroll() {
     if (state.scrollLocked) return;
     state.scrollLocked = true;
+    state.savedScrollY = window.scrollY || window.pageYOffset || 0;
     state.bodyPrevOverflow = document.body.style.overflow;
     state.htmlPrevOverflow = document.documentElement.style.overflow;
     document.body.style.overflow = 'hidden';
     document.documentElement.style.overflow = 'hidden';
+    document.body.style.position = 'fixed';
+    document.body.style.top = `-${state.savedScrollY}px`;
+    document.body.style.left = '0';
+    document.body.style.right = '0';
+    document.body.style.width = '100%';
+  }
+
+  function unlockScroll() {
+    if (!state.scrollLocked) return;
+    if (state.modalFlightIdx !== null || state.tagModalIdx !== null) return;
+    state.scrollLocked = false;
+    document.body.style.overflow = state.bodyPrevOverflow || '';
+    document.documentElement.style.overflow = state.htmlPrevOverflow || '';
+    document.body.style.position = '';
+    document.body.style.top = '';
+    document.body.style.left = '';
+    document.body.style.right = '';
+    document.body.style.width = '';
+    window.scrollTo(0, state.savedScrollY || 0);
   }
 
   function unlockScroll() {
@@ -1867,12 +1876,15 @@
   function renderBoardingPassCard(flight, idx, isModal, groupCtx = {}) {
     const vm = state.vm;
     const theme = getAirlineTheme(flight);
+    const privacy = getPrivacyFlags();
     const totalFlights = vm.tripData?.flights?.length || 0;
     const bound = flight.bound || '去程';
     const boundIcon = bound === '回程' ? '🛬' : (bound === '國內線' ? '✈️' : (bound === '中轉' ? '🔄' : '🛫'));
     const depDateStr = flight.depDate ? `${flight.depDate} ${formatWeekday(flight.depDate)}`.trim() : '尚未設定日期';
     const airlineStr = cleanAirlineName(flight.airline) || '尚未選擇航空公司';
     const flightNoStr = String(flight.bookingRef || '').trim().toUpperCase();
+    const orderNoStr = String(flight.orderNo || '').trim();
+    const flightKey = String(flight.id || `fl_${idx}`);
     const depCode = (flight.depCode || '---').trim().toUpperCase();
     const arrCode = (flight.arrCode || '---').trim().toUpperCase();
     const paxList = Array.isArray(flight.passengers) ? flight.passengers : [];
@@ -1882,36 +1894,14 @@
     const hasGroups = Boolean(groupCtx.hasGroups);
     const allGroups = Array.isArray(groupCtx.groups) ? groupCtx.groups : [];
     const allowMove = groupCtx.allowMove !== false;
-
-    // 多組同行頂部識別色條（單組出遊未設分組時完全不顯示，維持極簡清爽）
-    let groupRibbonHtml = '';
-    if (hasGroups) {
-      const gName = getFlightGroupName(flight);
-      const gc = getGroupColor(gName, allGroups);
-      groupRibbonHtml = `
-        <div class="sfp-group-ribbon" style="background:${gc.bg};border-color:${gc.border};color:${gc.text};">
-          <div class="sfp-group-ribbon-left">
-            <span class="sfp-group-dot" style="background:${gc.solid};"></span>
-            <span class="sfp-group-name">${esc(gName)}</span>
-            ${paxList.length > 0 ? `<span class="sfp-group-pax-cnt">· ${paxList.length}人</span>` : ''}
-          </div>
-          ${(!isModal && vm.isEditor) ? `
-            <button type="button" class="sfp-group-tag-btn" data-act="open-tag" data-idx="${idx}"
-                    style="border-color:${gc.border};color:${gc.text};" title="修改此班機所屬組別">
-              🏷️ 改組別
-            </button>
-          ` : ''}
-        </div>
-      `;
-    }
-
-    // 編輯模式右上角按鈕（未設分組時多一顆小巧 🏷️ 鈕方便隨時啟用多組同行）
+    // 編輯模式右上角按鈕（新增 📋 複製航班鈕，供不同家庭搭同班機快速建立）
     const editToolsHtml = (!isModal && vm.isEditor)
       ? `
         <div class="sfp-head-edit-tools">
           ${!hasGroups ? `
             <button type="button" class="sfp-icon-btn" data-act="open-tag" data-idx="${idx}" title="設定分組標籤（多組同行用）">🏷️</button>
           ` : ''}
+          <button type="button" class="sfp-icon-btn" data-act="dup-flight" data-idx="${idx}" title="複製航班（保留時間與航線，清空訂單、組別與旅客）">📋</button>
           ${(totalFlights > 1 && allowMove) ? `
             <button type="button" class="sfp-icon-btn" data-act="move-up" data-idx="${idx}" ${idx === 0 ? 'disabled' : ''} title="上移">⬆️</button>
             <button type="button" class="sfp-icon-btn" data-act="move-down" data-idx="${idx}" ${idx === totalFlights - 1 ? 'disabled' : ''} title="下移">⬇️</button>
@@ -1929,23 +1919,46 @@
          </button>`
       : '<span class="sfp-flightno-badge" style="cursor:default;opacity:0.7;">未填班號</span>';
 
-    // 快捷動作列（完整保留：🌐 線上報到 / 🔍 航班動態 / 🎫 全螢幕登機證）
+    // 快捷動作列（4 格並排：🌐 線上報到 / 🔍 航班動態 / 🔐 訂單編號 / 🎫 登機證）
     const checkInUrl = buildOnlineCheckInUrl(flight, theme);
     const statusUrl = buildFlightStatusUrl(flight);
+    const showOrderBtn = Boolean(orderNoStr && !privacy.hideOrderNo);
+    const isOrderOpen = Boolean(showOrderBtn && state.openOrderCards[flightKey]);
+    const actionCount = 2 + (showOrderBtn ? 1 : 0) + (!isModal ? 1 : 0);
+    const colsCls = actionCount === 4 ? 'sfp-cols-4' : (actionCount === 2 ? 'sfp-cols-2' : '');
+
+    const orderRevealHtml = isOrderOpen
+      ? `
+        <div class="sfp-order-reveal">
+          <div class="sfp-order-reveal-left">
+            <span class="sfp-order-reveal-lbl">🔐 訂單編號</span>
+            <span class="sfp-order-reveal-code" data-act="copy" data-text="${esc(orderNoStr)}" data-label="訂單編號 ${esc(orderNoStr)}" title="點擊複製">${esc(orderNoStr)}</span>
+          </div>
+          <button type="button" class="sfp-copy-mini" data-act="copy" data-text="${esc(orderNoStr)}" data-label="訂單編號 ${esc(orderNoStr)}">📋 複製</button>
+        </div>
+      `
+      : '';
+
     const quickActionsHtml = `
-      <div class="sfp-quick-actions" style="${isModal ? 'grid-template-columns: repeat(2, minmax(0, 1fr));' : ''}">
+      <div class="sfp-quick-actions ${colsCls}">
         <a href="${esc(checkInUrl)}" target="_blank" rel="noopener noreferrer" class="sfp-qa-btn">
-          <span>🌐</span><span>線上報到</span>
+          <span class="sfp-qa-icon">🌐</span><span>線上報到</span>
         </a>
         <a href="${esc(statusUrl)}" target="_blank" rel="noopener noreferrer" class="sfp-qa-btn">
-          <span>🔍</span><span>航班動態</span>
+          <span class="sfp-qa-icon">🔍</span><span>航班動態</span>
         </a>
+        ${showOrderBtn ? `
+          <button type="button" class="sfp-qa-btn ${isOrderOpen ? 'sfp-qa-active' : ''}" data-act="toggle-order-reveal" data-fkey="${esc(flightKey)}" title="點擊展開或收合訂單編號">
+            <span class="sfp-qa-icon">🔐</span><span>訂單編號</span>
+          </button>
+        ` : ''}
         ${!isModal ? `
           <button type="button" class="sfp-qa-btn sfp-qa-primary" style="background:${theme.grad};" data-act="open-modal" data-idx="${idx}">
-            <span>🎫</span><span>登機證</span>
+            <span class="sfp-qa-icon">🎫</span><span>登機證</span>
           </button>
         ` : ''}
       </div>
+      ${orderRevealHtml}
     `;
 
     // 憑證照片橫列（點擊呼叫主程式原版雙指縮放放大鏡）
@@ -1956,45 +1969,45 @@
             <span>🖼️ 航班憑證與截圖 (${imgList.length})</span>
             <span style="font-size:10px;color:#94a3b8;">點擊放大</span>
           </div>
-          <div class="sfp-thumb-row">
-            ${imgList.map((src, imgIdx) => `
-              <img src="${esc(src)}" class="sfp-thumb-img" data-act="open-img" data-idx="${idx}" data-img-idx="${imgIdx}" alt="航班憑證" />
-            `).join('')}
-          </div>
-        </div>
-      `
-      : '';
-
-    // 旅客資訊列
+    // 旅客資訊列（支援方式 2 開頭打碼隱藏姓名）
     let paxSectionHtml = '';
     if (paxList.length > 0) {
-      const rowsHtml = paxList.map(p => `
-        <div class="sfp-pax-row">
-          <div class="sfp-pax-left">
-            <span class="sfp-pax-avatar">${esc(p.avatar || '🧑')}</span>
-            <span class="sfp-pax-name">${esc(p.name || '未填寫旅客姓名')}</span>
+      const rowsHtml = paxList.map(p => {
+        const displayName = privacy.hidePaxName
+          ? maskPaxName(p.name)
+          : (p.name || '未填寫旅客姓名');
+        return `
+          <div class="sfp-pax-row">
+            <div class="sfp-pax-left">
+              <span class="sfp-pax-avatar">${esc(p.avatar || '🧑')}</span>
+              <span class="sfp-pax-name" style="${privacy.hidePaxName ? 'color:#64748b;' : ''}">${esc(displayName)}</span>
+            </div>
+            <div class="sfp-pax-pills">
+              <span class="sfp-pax-pill" style="background:${theme.accentSoft};color:${theme.accent};border-color:${theme.accentBorder};">
+                💺 ${esc(p.seat || '--')}
+              </span>
+              <span class="sfp-pax-pill" style="background:#f8fafc;color:#334155;border-color:#cbd5e1;">
+                💼 ${esc(p.baggage || '--')}
+              </span>
+            </div>
           </div>
-          <div class="sfp-pax-pills">
-            <span class="sfp-pax-pill" style="background:${theme.accentSoft};color:${theme.accent};border-color:${theme.accentBorder};">
-              💺 ${esc(p.seat || '--')}
-            </span>
-            <span class="sfp-pax-pill" style="background:#f8fafc;color:#334155;border-color:#cbd5e1;">
-              💼 ${esc(p.baggage || '--')}
-            </span>
-          </div>
-        </div>
-      `).join('');
+        `;
+      }).join('');
+
+      const maskedTagHtml = privacy.hidePaxName
+        ? '<span style="font-size:10px;font-weight:900;background:#e2e8f0;color:#475569;padding:1px 7px;border-radius:999px;margin-left:5px;">🙈 已打碼</span>'
+        : '';
 
       paxSectionHtml = `
         <div class="sfp-pax-section">
           ${!isModal ? `
             <button type="button" class="sfp-pax-toggle" data-act="toggle-pax" data-idx="${idx}">
-              <span>👥 旅客座位與行李 (${paxList.length} 位)</span>
+              <span>👥 旅客座位與行李 (${paxList.length} 位)${maskedTagHtml}</span>
               <span style="font-size:11px;color:#64748b;">${showPax ? '▲ 收合' : '▼ 展開'}</span>
             </button>
           ` : `
             <div style="padding:10px 16px 6px;font-size:11.5px;font-weight:900;color:#475569;">
-              👥 旅客座位與行李 (${paxList.length} 位)
+              👥 旅客座位與行李 (${paxList.length} 位)${maskedTagHtml}
             </div>
           `}
           ${showPax ? `<div class="sfp-pax-list">${rowsHtml}</div>` : ''}
@@ -2164,8 +2177,7 @@
 
       const visibleFlights = visibleEntries.map(e => e.flight);
       const summary = computeFlightSummary(visibleFlights, vm.tripData?.startDate);
-      const allOrderGroups = vm.isOwner ? collectOrderGroups(flights, hasGroups) : [];
-      const visibleOrderGroups = vm.isOwner ? collectOrderGroups(visibleFlights, hasGroups) : [];
+      const privacy = getPrivacyFlags();
 
       // 編輯者彈性顯示設定面板
       const settingsPanelHtml = (vm.isEditor && state.settingsOpen)
@@ -2176,18 +2188,26 @@
               <span class="sfp-switch-label">📊 顯示「航程總覽」看板</span>
               <span class="sfp-switch-pill ${state.showOverview ? 'sfp-on' : ''}"></span>
             </div>
-            ${vm.isOwner ? `
-              <div class="sfp-switch-row" data-act="toggle-vault-show">
-                <span class="sfp-switch-label">
-                  <span>🔐 顯示「機票訂單編號」</span>
-                  ${allOrderGroups.length === 0 ? '<span class="sfp-switch-hint">(尚未填寫)</span>' : `<span class="sfp-switch-hint">(${allOrderGroups.length} 筆)</span>`}
-                </span>
-                <span class="sfp-switch-pill ${state.showOrderVault ? 'sfp-on' : ''}"></span>
-              </div>
-            ` : ''}
             <div class="sfp-settings-foot">
               <span class="sfp-settings-note">預覽與分享連結僅保留精美登機證</span>
               <button type="button" class="sfp-raw-link" data-act="mode-raw">檢視原始卡片</button>
+            </div>
+          </div>
+        `
+        : '';
+
+      // 編輯者快速「分享隱私控制條」（一鍵隱藏訂單編號 / 開頭打碼旅客姓名，自動存雲端！）
+      const privacyBarHtml = (vm.isEditor && flights.length > 0)
+        ? `
+          <div class="sfp-privacy-bar">
+            <span class="sfp-privacy-lbl">🛡️ 分享隱私：</span>
+            <div class="sfp-privacy-btns">
+              <button type="button" class="sfp-priv-btn ${privacy.hideOrderNo ? 'sfp-priv-on' : ''}" data-act="toggle-hide-order" title="隱藏後，所有登機證與分享連結都看不到訂單編號">
+                ${privacy.hideOrderNo ? '🙈 訂單已隱藏' : '🔐 隱藏訂單'}
+              </button>
+              <button type="button" class="sfp-priv-btn ${privacy.hidePaxName ? 'sfp-priv-on' : ''}" data-act="toggle-hide-name" title="開啟後，旅客姓名自動開頭打碼（例：C•••, M•••）">
+                ${privacy.hidePaxName ? '🙈 姓名已打碼' : '👤 隱藏姓名'}
+              </button>
             </div>
           </div>
         `
@@ -2253,48 +2273,7 @@
         `
         : '';
 
-      // 2. 獨立「機票訂單編號」隱私收納匣（僅主編者可見、自動依組別歸類）
-      const orderVaultHtml = (vm.isOwner && state.showOrderVault && visibleOrderGroups.length > 0)
-        ? `
-          <div class="sfp-order-vault">
-            <div class="sfp-vault-head">
-              <div class="sfp-vault-title">
-                <span>🔐 機票訂單編號</span>
-                <span class="sfp-vault-badge">僅主編者可見 · ${visibleOrderGroups.length} 筆</span>
-              </div>
-              <div class="sfp-vault-controls">
-                <button type="button" class="sfp-vault-mask-btn" data-act="toggle-mask">
-                  ${state.maskOrderNo ? '👁️ 顯示' : '🙈 遮蔽'}
-                </button>
-                <button type="button" class="sfp-vault-mask-btn" data-act="toggle-vault-show" title="隱藏訂單編號">
-                  ✕ 隱藏
-                </button>
-              </div>
-            </div>
-            <div class="sfp-vault-body">
-              ${visibleOrderGroups.map(g => {
-                const gc = g.groupName ? getGroupColor(g.groupName, groups) : null;
-                return `
-                  <div class="sfp-order-row">
-                    <div class="sfp-order-info">
-                      <div class="sfp-order-meta-line">
-                        ${(hasGroups && g.groupName && gc) ? `
-                          <span class="sfp-vault-group-chip" style="background:${gc.bg};border-color:${gc.border};color:${gc.text};">${esc(g.groupName)}</span>
-                        ` : ''}
-                        <span class="sfp-order-segs">${esc(g.segments.join(' ＋ '))}${g.airline ? ` · ${esc(g.airline)}` : ''}</span>
-                      </div>
-                      <div class="sfp-order-code">${esc(state.maskOrderNo ? maskCode(g.orderNo) : g.orderNo)}</div>
-                    </div>
-                    <button type="button" class="sfp-copy-mini" data-act="copy" data-text="${esc(g.orderNo)}" data-label="機票訂單編號">📋 複製</button>
-                  </div>
-                `;
-              }).join('')}
-            </div>
-          </div>
-        `
-        : '';
-
-      // 3. 登機證列表或空狀態
+      // 2. 登機證列表或空狀態
       const allowMove = !hasGroups;
       const cardsHtml = flights.length === 0
         ? `
@@ -2309,12 +2288,6 @@
           ).join('')}</div>`;
 
       // 頂部精簡按鈕（親友檢視時完全乾淨，無任何多餘按鈕）
-      const ownerVaultBtnHtml = (vm.isOwner && allOrderGroups.length > 0)
-        ? `<button type="button" class="sfp-opt-btn ${state.showOrderVault ? 'sfp-opt-on' : ''}" data-act="toggle-vault-show" title="展開或隱藏機票訂單編號">
-            <span>🔐</span><span class="sfp-desktop-only">${state.showOrderVault ? '隱藏訂單' : '訂單編號'}</span><span class="sfp-mobile-only">單號</span>
-           </button>`
-        : '';
-
       const editorSettingBtnHtml = vm.isEditor
         ? `<button type="button" class="sfp-opt-btn ${state.settingsOpen ? 'sfp-opt-on' : ''}" data-act="toggle-settings" title="版面顯示開關">
             <span>⚙️</span><span class="sfp-desktop-only">顯示</span>
@@ -2327,8 +2300,8 @@
            </button>`
         : '';
 
-      const topActionsHtml = (ownerVaultBtnHtml || editorSettingBtnHtml || addFlightBtnHtml)
-        ? `<div class="sfp-top-actions">${ownerVaultBtnHtml}${editorSettingBtnHtml}${addFlightBtnHtml}</div>`
+      const topActionsHtml = (editorSettingBtnHtml || addFlightBtnHtml)
+        ? `<div class="sfp-top-actions">${editorSettingBtnHtml}${addFlightBtnHtml}</div>`
         : '';
 
       setStageHtml(stage, `
@@ -2337,9 +2310,9 @@
           ${topActionsHtml}
         </div>
         ${settingsPanelHtml}
+        ${privacyBarHtml}
         ${groupFilterBarHtml}
         ${dashHtml}
-        ${orderVaultHtml}
         ${sortBarHtml}
         ${cardsHtml}
       `);
@@ -2397,24 +2370,44 @@
     const total = flights.length;
     const hasGroups = hasAnyFlightGroup(flights);
     const groups = hasGroups ? getUniqueGroups(flights) : [];
+    const passHtml = renderBoardingPassCard(flights[idx], idx, true, { hasGroups, groups, allowMove: false });
+    const navHtml = total > 1
+      ? `
+        <button type="button" class="sfp-nav-btn" data-act="modal-prev" ${idx <= 0 ? 'disabled' : ''}>◀ 上一段</button>
+        <span class="sfp-nav-counter">第 ${idx + 1} / ${total} 航段</span>
+        <button type="button" class="sfp-nav-btn" data-act="modal-next" ${idx >= total - 1 ? 'disabled' : ''}>下一段 ▶</button>
+      `
+      : '';
+
+    // 若外框已存在則僅局部更新內容，避免重跑動畫或導致手機滑動閃爍
+    const existingScroll = document.getElementById('sfp-modal-scroll');
+    if (existingScroll) {
+      const prevTop = existingScroll.scrollTop;
+      const tagEl = document.getElementById('sfp-modal-tag');
+      const navEl = document.getElementById('sfp-modal-nav');
+      if (tagEl) tagEl.textContent = `🎫 電子登機證模式 · ${flights[idx].bound || '航班'}`;
+      existingScroll.innerHTML = passHtml;
+      existingScroll.scrollTop = prevTop;
+      if (navEl) {
+        navEl.innerHTML = navHtml;
+        navEl.style.display = total > 1 ? 'flex' : 'none';
+      }
+      return;
+    }
 
     modalHostEl.innerHTML = `
       <div class="sfp-backdrop" data-act="close-backdrop">
         <div class="sfp-modal-shell">
           <div class="sfp-modal-top">
-            <span class="sfp-modal-tag">🎫 電子登機證模式 · ${esc(flights[idx].bound || '航班')}</span>
+            <span id="sfp-modal-tag" class="sfp-modal-tag">🎫 電子登機證模式 · ${esc(flights[idx].bound || '航班')}</span>
             <button type="button" class="sfp-modal-close" data-act="close-modal">✕</button>
           </div>
-          <div class="sfp-modal-scroll">
-            ${renderBoardingPassCard(flights[idx], idx, true, { hasGroups, groups, allowMove: false })}
+          <div id="sfp-modal-scroll" class="sfp-modal-scroll">
+            ${passHtml}
           </div>
-          ${total > 1 ? `
-            <div class="sfp-modal-nav">
-              <button type="button" class="sfp-nav-btn" data-act="modal-prev" ${idx <= 0 ? 'disabled' : ''}>◀ 上一段</button>
-              <span class="sfp-nav-counter">第 ${idx + 1} / ${total} 航段</span>
-              <button type="button" class="sfp-nav-btn" data-act="modal-next" ${idx >= total - 1 ? 'disabled' : ''}>下一段 ▶</button>
-            </div>
-          ` : ''}
+          <div id="sfp-modal-nav" class="sfp-modal-nav" style="${total > 1 ? '' : 'display:none;'}">
+            ${navHtml}
+          </div>
         </div>
       </div>
     `;
@@ -2563,16 +2556,54 @@
       state.showOverview = !state.showOverview;
       savePrefs();
       renderFlightStageNow(0);
-    } else if (act === 'toggle-vault-show') {
+    } else if (act === 'toggle-hide-order') {
+      const next = togglePrivacyFlag('hideOrderNo');
+      scheduleRender(true);
+      showToast(next ? '🙈 已隱藏所有訂單編號（分享連結同步隱藏）' : '👁️ 已恢復顯示訂單編號');
+    } else if (act === 'toggle-hide-name') {
+      const next = togglePrivacyFlag('hidePaxName');
+      scheduleRender(true);
+      showToast(next ? '🙈 旅客姓名已開頭打碼（分享連結同步保護）' : '👁️ 已恢復顯示完整旅客姓名');
+    } else if (act === 'toggle-order-reveal') {
       e.stopPropagation();
-      state.showOrderVault = !state.showOrderVault;
-      savePrefs();
-      renderFlightStageNow(0);
-    } else if (act === 'toggle-mask') {
+      const fkey = el.getAttribute('data-fkey');
+      if (fkey) {
+        state.openOrderCards[fkey] = !state.openOrderCards[fkey];
+        renderFlightStageNow(0);
+        if (state.modalFlightIdx !== null) renderFullscreenModal();
+      }
+    } else if (act === 'dup-flight') {
       e.stopPropagation();
-      state.maskOrderNo = !state.maskOrderNo;
-      savePrefs();
-      renderFlightStageNow(0);
+      if (vm.isEditor && flights[idx]) {
+        const src = flights[idx];
+        const copy = {
+          id: 'fl_' + Math.random().toString(36).slice(2, 11),
+          isLocked: true,
+          bound: src.bound || '去程',
+          airline: src.airline || '',
+          flightNo: src.flightNo || '',
+          aircraft: src.aircraft || '',
+          depDate: src.depDate || '',
+          depTime: src.depTime || '',
+          depLoc: src.depLoc || '',
+          depCode: src.depCode || '',
+          arrDate: src.arrDate || '',
+          arrTime: src.arrTime || '',
+          arrLoc: src.arrLoc || '',
+          arrCode: src.arrCode || '',
+          duration: src.duration || '',
+          bookingRef: src.bookingRef || '',
+          orderNo: '',
+          memo: src.memo || '',
+          showPax: true,
+          passengers: [],
+          images: []
+        };
+        flights.splice(idx + 1, 0, copy);
+        state.activeGroup = 'ALL';
+        scheduleRender(true);
+        showToast(`📋 已複製 ${src.bookingRef || '航班'}（已清空訂單與旅客），可點 🏷️ 設組別或 ✏️ 編輯`);
+      }
     } else if (act === 'pick-group') {
       state.activeGroup = el.getAttribute('data-group') || 'ALL';
       renderFlightStageNow(0);
@@ -2711,6 +2742,7 @@
       }, { flush: 'post' });
       vm.$watch(() => vm.isOwner, () => scheduleRender(true), { flush: 'post' });
       vm.$watch(() => vm.tripData?.flights, () => scheduleRender(false), { deep: true, flush: 'post' });
+      vm.$watch(() => vm.tripData?.flightPrivacy, () => scheduleRender(true), { deep: true, flush: 'post' });
       vm.$watch(() => vm.tripData?.startDate, () => scheduleRender(false), { flush: 'post' });
     } else {
       setInterval(() => {
