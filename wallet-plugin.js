@@ -54,7 +54,11 @@
     htmlPrevOverflow: '',
     toastTimer: null,
     dockCheckTimer: null,
-    cachedVouchers: []
+    cachedVouchers: [],
+    lastDockCount: null,       // 記錄上次左下角徽章數量，避免無謂重繪
+    lastWalletCatsHtml: '',    // 記錄分類列快取，避免重複覆寫
+    lastWalletBodyHtml: '',    // 記錄票卡區快取，避免背景同步時閃爍
+    lastWalletEditor: null     // 記錄編輯權限狀態
   };
 
   let overlayRootEl = null;
@@ -442,9 +446,7 @@
         position: fixed;
         inset: 0;
         z-index: 755;
-        background: rgba(15, 23, 42, 0.72);
-        backdrop-filter: blur(5px);
-        -webkit-backdrop-filter: blur(5px);
+        background: rgba(15, 23, 42, 0.8);
         display: flex;
         align-items: center;
         justify-content: center;
@@ -453,8 +455,8 @@
         touch-action: none;
       }
       @keyframes svpPop {
-        from { opacity: 0; transform: scale(0.95) translateY(8px); }
-        to { opacity: 1; transform: scale(1) translateY(0); }
+        from { opacity: 0; transform: scale(0.96); }
+        to { opacity: 1; transform: scale(1); }
       }
       .svp-modal {
         width: 100%;
@@ -466,7 +468,12 @@
         box-shadow: 0 26px 64px rgba(15, 23, 42, 0.4);
         display: flex;
         flex-direction: column;
-        animation: svpPop 0.2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+        animation: svpPop 0.18s ease-out forwards;
+        transform: translateZ(0);
+        -webkit-transform: translateZ(0);
+        backface-visibility: hidden;
+        -webkit-backface-visibility: hidden;
+        isolation: isolate;
       }
 
       .svp-head {
@@ -549,15 +556,18 @@
         color: #475569;
         border-radius: 999px;
         padding: 5px 11px;
-        font-size: 12px;
+        font-size: 11.5px;
         font-weight: 900;
         cursor: pointer;
         white-space: nowrap;
         transition: all 0.14s ease;
       }
-      .svp-cat-pill:hover { background: #f1f5f9; }
+      .svp-cat-pill:hover {
+        background: #f1f5f9;
+        border-color: #cbd5e1;
+      }
 
-      /* 內容捲動區 */
+      /* 內容捲動區（獨立 GPU 合成層，滑動零閃爍） */
       .svp-body {
         padding: 13px 14px 18px;
         overflow-y: auto;
@@ -570,6 +580,10 @@
         display: flex;
         flex-direction: column;
         gap: 11px;
+        transform: translateZ(0);
+        -webkit-transform: translateZ(0);
+        backface-visibility: hidden;
+        -webkit-backface-visibility: hidden;
       }
       .svp-body > * { flex-shrink: 0; }
 
@@ -581,11 +595,15 @@
         border: 1px solid #e2e8f0;
         box-shadow: 0 6px 20px rgba(15, 23, 42, 0.08);
         cursor: pointer;
-        transition: transform 0.16s ease, box-shadow 0.16s ease;
       }
-      .svp-wallet-card:hover {
-        transform: translateY(-1px);
-        box-shadow: 0 10px 26px rgba(15, 23, 42, 0.13);
+      @media (hover: hover) {
+        .svp-wallet-card {
+          transition: transform 0.16s ease, box-shadow 0.16s ease;
+        }
+        .svp-wallet-card:hover {
+          transform: translateY(-1px);
+          box-shadow: 0 10px 26px rgba(15, 23, 42, 0.13);
+        }
       }
       .svp-card-top {
         padding: 11px 14px;
@@ -889,7 +907,12 @@
         touch-action: none;
         user-select: none;
         -webkit-user-select: none;
-        animation: svpPop 0.18s ease-out forwards;
+        animation: svpPop 0.16s ease-out forwards;
+        transform: translateZ(0);
+        -webkit-transform: translateZ(0);
+        backface-visibility: hidden;
+        -webkit-backface-visibility: hidden;
+        isolation: isolate;
       }
       .svp-staff-top {
         display: flex;
@@ -968,6 +991,9 @@
         justify-content: center;
         overflow: hidden;
         touch-action: none;
+        transform: translateZ(0);
+        -webkit-transform: translateZ(0);
+        backface-visibility: hidden;
       }
       .svp-staff-img {
         max-width: 100%;
@@ -1228,6 +1254,7 @@
 
     if (dockEl && routeBtn) {
       let walletBtn = document.getElementById('svp-btn-wallet');
+      let created = false;
       if (!walletBtn) {
         walletBtn = document.createElement('button');
         walletBtn.type = 'button';
@@ -1240,25 +1267,32 @@
           openWallet();
         });
         dockEl.insertBefore(walletBtn, routeBtn.nextSibling);
+        created = true;
       }
-      walletBtn.innerHTML = `
-        <span>🎫</span>
-        <span class="stp-btn-label">票夾</span>
-        ${count > 0 ? `<span class="svp-dock-count">${count}</span>` : ''}
-      `;
+      if (created || state.lastDockCount !== count) {
+        state.lastDockCount = count;
+        walletBtn.innerHTML = `
+          <span>🎫</span>
+          <span class="stp-btn-label">票夾</span>
+          ${count > 0 ? `<span class="svp-dock-count">${count}</span>` : ''}
+        `;
+      }
       if (fallbackDockBtnEl) fallbackDockBtnEl.classList.add('svp-hidden');
     } else if (fallbackDockBtnEl) {
       fallbackDockBtnEl.classList.toggle('svp-hidden', !inTrip);
-      const cntEl = document.getElementById('svp-fb-count');
-      if (cntEl) {
-        cntEl.textContent = String(count);
-        cntEl.style.display = count > 0 ? 'inline-flex' : 'none';
+      if (state.lastDockCount !== count) {
+        state.lastDockCount = count;
+        const cntEl = document.getElementById('svp-fb-count');
+        if (cntEl) {
+          cntEl.textContent = String(count);
+          cntEl.style.display = count > 0 ? 'inline-flex' : 'none';
+        }
       }
     }
   }
 
   // ==========================================================================
-  // 7. 渲染定案票夾主視窗（方案 A 分類膠囊選單 ＋ Apple Wallet 彩色票卡）
+  // 7. 渲染定案票夾主視窗（外框僅建立一次 ＋ 局部差異更新，徹底消除閃爍）
   // ==========================================================================
   function openWallet() {
     if (!state.vm || state.vm.appState !== 'TRIP') return;
@@ -1267,7 +1301,10 @@
     state.addingMode = false;
     state.editCustomId = null;
     state.draft = null;
-    renderWallet();
+    state.lastWalletCatsHtml = '';
+    state.lastWalletBodyHtml = '';
+    state.lastWalletEditor = null;
+    renderWallet(true);
   }
 
   function closeWallet() {
@@ -1275,6 +1312,9 @@
     state.addingMode = false;
     state.editCustomId = null;
     state.draft = null;
+    state.lastWalletCatsHtml = '';
+    state.lastWalletBodyHtml = '';
+    state.lastWalletEditor = null;
     if (walletHostEl) walletHostEl.innerHTML = '';
     unlockScroll();
   }
@@ -1338,7 +1378,7 @@
     if (tu !== null) d.tempUrl = tu;
   }
 
-  function renderWallet() {
+  function renderWallet(resetBodyScroll = false) {
     if (!walletHostEl || !state.walletOpen) return;
     const vm = state.vm;
     const all = collectAllVouchers();
@@ -1518,40 +1558,65 @@
       }).join('');
     }
 
-    const prevCatLeft = document.getElementById('svp-cat-scroll')?.scrollLeft || 0;
+    const headActsHtml = `
+      ${vm.isEditor ? `<button type="button" class="svp-add-btn" data-act="open-add">＋ 新增</button>` : ''}
+      <button type="button" class="svp-close-btn" data-act="close-wallet">✕</button>
+    `;
+    const bodyHtml = `${formHtml}${cardsHtml}`;
 
-    walletHostEl.innerHTML = `
-      <div class="svp-backdrop" data-act="close-wallet-bg">
-        <div class="svp-modal">
-          <div class="svp-head">
-            <div style="min-width:0;">
-              <h3 class="svp-head-title"><span>🎫</span><span>隨身票券憑證夾</span></h3>
-              <div class="svp-head-sub">自動彙整各分頁 QR 與訂位 · 點票卡立即全螢幕亮票</div>
+    // 外框僅在開啟當下建立一次，後續皆採局部差異更新，避免重跑進場動畫造成閃爍
+    let modalEl = document.getElementById('svp-wallet-modal');
+    if (!modalEl) {
+      walletHostEl.innerHTML = `
+        <div class="svp-backdrop" data-act="close-wallet-bg">
+          <div id="svp-wallet-modal" class="svp-modal">
+            <div class="svp-head">
+              <div style="min-width:0;">
+                <h3 class="svp-head-title"><span>🎫</span><span>隨身票券憑證夾</span></h3>
+                <div class="svp-head-sub">自動彙整各分頁 QR 與訂位 · 點票卡立即全螢幕亮票</div>
+              </div>
+              <div id="svp-head-acts" class="svp-head-acts">${headActsHtml}</div>
             </div>
-            <div class="svp-head-acts">
-              ${vm.isEditor ? `
-                <button type="button" class="svp-add-btn" data-act="open-add">＋ 新增</button>
-              ` : ''}
-              <button type="button" class="svp-close-btn" data-act="close-wallet">✕</button>
-            </div>
-          </div>
 
-          <div class="svp-cat-bar">
-            <div id="svp-cat-scroll" class="svp-cat-scroll svp-no-scroll">
-              ${catPillsHtml}
+            <div class="svp-cat-bar">
+              <div id="svp-cat-scroll" class="svp-cat-scroll svp-no-scroll">${catPillsHtml}</div>
             </div>
-          </div>
 
-          <div class="svp-body">
-            ${formHtml}
-            ${cardsHtml}
+            <div id="svp-wallet-body" class="svp-body">${bodyHtml}</div>
           </div>
         </div>
-      </div>
-    `;
+      `;
+      state.lastWalletEditor = Boolean(vm.isEditor);
+      state.lastWalletCatsHtml = catPillsHtml;
+      state.lastWalletBodyHtml = bodyHtml;
+      return;
+    }
 
-    const newCatEl = document.getElementById('svp-cat-scroll');
-    if (newCatEl) newCatEl.scrollLeft = prevCatLeft;
+    if (state.lastWalletEditor !== Boolean(vm.isEditor)) {
+      state.lastWalletEditor = Boolean(vm.isEditor);
+      const headActsEl = document.getElementById('svp-head-acts');
+      if (headActsEl) headActsEl.innerHTML = headActsHtml;
+    }
+
+    if (state.lastWalletCatsHtml !== catPillsHtml) {
+      const catEl = document.getElementById('svp-cat-scroll');
+      const prevCatLeft = catEl ? catEl.scrollLeft : 0;
+      state.lastWalletCatsHtml = catPillsHtml;
+      if (catEl) {
+        catEl.innerHTML = catPillsHtml;
+        catEl.scrollLeft = prevCatLeft;
+      }
+    }
+
+    const bodyEl = document.getElementById('svp-wallet-body');
+    if (bodyEl && state.lastWalletBodyHtml !== bodyHtml) {
+      const prevBodyTop = bodyEl.scrollTop;
+      state.lastWalletBodyHtml = bodyHtml;
+      bodyEl.innerHTML = bodyHtml;
+      bodyEl.scrollTop = resetBodyScroll ? 0 : prevBodyTop;
+    } else if (bodyEl && resetBodyScroll) {
+      bodyEl.scrollTop = 0;
+    }
   }
 
   function saveCustomForm() {
@@ -1690,14 +1755,73 @@
         </div>
       `;
 
+    const topInfoHtml = `
+      <span class="svp-staff-badge" style="background:${cm.color};">${cm.icon} ${esc(cm.label)}${v.date ? ` · ${esc(v.date)}` : ''}</span>
+      <div class="svp-staff-title">${esc(v.title)}</div>
+    `;
+
+    const cardInnerHtml = `
+      ${visualAreaHtml}
+
+      <div class="svp-staff-details">
+        ${curImg ? `<div style="font-size:11.5px;font-weight:800;color:#64748b;">${esc(curImg.cap)}</div>` : ''}
+
+        ${v.code ? `
+          <div>
+            <div style="font-size:10px;font-weight:800;color:#94a3b8;margin-top:4px;">${esc(v.codeLabel || '確認編號')}（點擊複製）</div>
+            <button type="button" class="svp-staff-bigcode" data-sact="copy-code" data-code="${esc(v.code)}">
+              <span>${esc(v.code)}</span>
+              <span style="font-size:14px;">📋</span>
+            </button>
+          </div>
+        ` : ''}
+
+        ${v.note ? `<div class="svp-staff-note">${nl2br(v.note)}</div>` : ''}
+
+        <div class="svp-staff-actions">
+          ${v.link ? `<a href="${esc(v.link)}" target="_blank" rel="noopener noreferrer" class="svp-staff-link">🔗 開啟電子票 / 訂單網頁</a>` : ''}
+          ${typeof v.jump === 'function' ? `<button type="button" class="svp-staff-link" data-sact="jump-source">↗ 前往原分頁查看</button>` : ''}
+        </div>
+      </div>
+    `;
+
+    const footInnerHtml = `
+      ${totalImgs > 1 ? `
+        <div class="svp-dots">
+          ${v.images.map((_, i) => `
+            <button type="button" class="svp-dot ${i === s.imgIdx ? 'svp-active' : ''}" data-sact="jump-img" data-idx="${i}"></button>
+          `).join('')}
+        </div>
+      ` : ''}
+
+      ${totalImgs > 0 ? `
+        <div class="svp-zoom-row">
+          <button type="button" class="svp-zoom-pill" data-sact="zoom-out">－</button>
+          <button type="button" class="svp-zoom-pill svp-tnum" id="svp-staff-zoom-pct" data-sact="zoom-reset">${Math.round(s.zoom * 100)}%</button>
+          <button type="button" class="svp-zoom-pill" data-sact="zoom-in">＋</button>
+          ${totalImgs > 1 ? `<span class="svp-zoom-pill svp-tnum" style="cursor:default;">${s.imgIdx + 1} / ${totalImgs}</span>` : ''}
+        </div>
+      ` : `
+        <div style="font-size:11px;font-weight:700;color:#94a3b8;">💡 ${esc(v.source)}</div>
+      `}
+    `;
+
+    // 亮票全螢幕外框僅建立一次，左右滑動切換多張 QR 時僅局部更新，徹底消除閃爍
+    const existingCard = document.getElementById('svp-bright-card');
+    if (existingCard) {
+      const topInfoEl = document.getElementById('svp-staff-top-info');
+      const footEl = document.getElementById('svp-staff-foot');
+      if (topInfoEl) topInfoEl.innerHTML = topInfoHtml;
+      existingCard.innerHTML = cardInnerHtml;
+      if (footEl) footEl.innerHTML = footInnerHtml;
+      return;
+    }
+
     staffHostEl.innerHTML = `
       <div class="svp-staff-backdrop" data-sact="close-bg">
         <!-- 頂部資訊 ＋ 顯眼高對比白色關閉鈕 -->
         <div class="svp-staff-top">
-          <div style="min-width:0;flex:1;">
-            <span class="svp-staff-badge" style="background:${cm.color};">${cm.icon} ${esc(cm.label)}${v.date ? ` · ${esc(v.date)}` : ''}</span>
-            <div class="svp-staff-title">${esc(v.title)}</div>
-          </div>
+          <div id="svp-staff-top-info" style="min-width:0;flex:1;">${topInfoHtml}</div>
           <button type="button" class="svp-staff-close" data-sact="close">
             <span>✕</span><span>關閉</span>
           </button>
@@ -1705,53 +1829,11 @@
 
         <!-- 中央高亮度白底亮票主卡 -->
         <div class="svp-staff-center" data-sact="close-bg">
-          <div class="svp-bright-card">
-            ${visualAreaHtml}
-
-            <div class="svp-staff-details">
-              ${curImg ? `<div style="font-size:11.5px;font-weight:800;color:#64748b;">${esc(curImg.cap)}</div>` : ''}
-
-              ${v.code ? `
-                <div>
-                  <div style="font-size:10px;font-weight:800;color:#94a3b8;margin-top:4px;">${esc(v.codeLabel || '確認編號')}（點擊複製）</div>
-                  <button type="button" class="svp-staff-bigcode" data-sact="copy-code" data-code="${esc(v.code)}">
-                    <span>${esc(v.code)}</span>
-                    <span style="font-size:14px;">📋</span>
-                  </button>
-                </div>
-              ` : ''}
-
-              ${v.note ? `<div class="svp-staff-note">${nl2br(v.note)}</div>` : ''}
-
-              <div class="svp-staff-actions">
-                ${v.link ? `<a href="${esc(v.link)}" target="_blank" rel="noopener noreferrer" class="svp-staff-link">🔗 開啟電子票 / 訂單網頁</a>` : ''}
-                ${typeof v.jump === 'function' ? `<button type="button" class="svp-staff-link" data-sact="jump-source">↗ 前往原分頁查看</button>` : ''}
-              </div>
-            </div>
-          </div>
+          <div id="svp-bright-card" class="svp-bright-card">${cardInnerHtml}</div>
         </div>
 
         <!-- 底部指示點與縮放控制 -->
-        <div class="svp-staff-foot">
-          ${totalImgs > 1 ? `
-            <div class="svp-dots">
-              ${v.images.map((_, i) => `
-                <button type="button" class="svp-dot ${i === s.imgIdx ? 'svp-active' : ''}" data-sact="jump-img" data-idx="${i}"></button>
-              `).join('')}
-            </div>
-          ` : ''}
-
-          ${totalImgs > 0 ? `
-            <div class="svp-zoom-row">
-              <button type="button" class="svp-zoom-pill" data-sact="zoom-out">－</button>
-              <button type="button" class="svp-zoom-pill svp-tnum" id="svp-staff-zoom-pct" data-sact="zoom-reset">${Math.round(s.zoom * 100)}%</button>
-              <button type="button" class="svp-zoom-pill" data-sact="zoom-in">＋</button>
-              ${totalImgs > 1 ? `<span class="svp-zoom-pill svp-tnum" style="cursor:default;">${s.imgIdx + 1} / ${totalImgs}</span>` : ''}
-            </div>
-          ` : `
-            <div style="font-size:11px;font-weight:700;color:#94a3b8;">💡 ${esc(v.source)}</div>
-          `}
-        </div>
+        <div id="svp-staff-foot" class="svp-staff-foot">${footInnerHtml}</div>
       </div>
     `;
   }
@@ -1804,7 +1886,7 @@
       closeWallet();
     } else if (act === 'pick-cat') {
       state.activeCat = el.getAttribute('data-val') || 'ALL';
-      renderWallet();
+      renderWallet(true);
     } else if (act === 'copy-code') {
       e.stopPropagation();
       const code = el.getAttribute('data-code') || '';
