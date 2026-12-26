@@ -9,8 +9,7 @@
  *   4. ✏️ 景點快編視窗：取代雜亂輸入框與 12 格齒輪選單（分類圖示快選、停留時間膠囊、票價/相簿/5向對焦一頁搞定）
  *   5. 🚆 交通與時間快編小卡：編輯時點擊交通膠囊即開大圖示快選＋分鐘微調＋步驟指引，儲存自動順延全天時間
  *   6. 🎫 預覽日系轉乘票卡（螢幕正中央呈現） ＋ 🔗 購物跨頁連動：站點自動亮出「🛍️ 本站必買 (N)」
- *   7. ⚡ Vue post-flush 零閃爍同步渲染 ＋ 預覽與親友分享連結徹底隱藏原始版面切換
- *   8. 🖼️ 模式 B 自動抓代表實景（維基圖庫免金鑰＋7天快取）＋ ⭐ 設為首圖 ＋ 鎖定背景全螢幕滑動燈箱
+ *   7. ⚡ Vue post-flush 零閃爍同步渲染 ＋ 預覽與親友分享連結徹底隱藏原始版面切換 ＋ 鎖定背景大圖滑動燈箱
  * ============================================================================
  */
 (() => {
@@ -59,15 +58,6 @@
     '🏨': 'linear-gradient(135deg, #e0e7ff, #c7d2fe)',
     '🔵': 'linear-gradient(135deg, #f1f5f9, #e2e8f0)'
   };
-
-  // 自動抓代表圖設定（維基百科公開圖庫免費 API ＋ 7 天本機快取）
-  const AUTO_IMG_CACHE_KEY = 'smarttravel_spot_auto_img_cache_v1';
-  const AUTO_IMG_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-  const AUTO_IMG_SKIP_WORDS = ['起床', '集合', '出發', '退房', '回飯店', '放行李', '寄放行李', '休息', '睡覺', '自由活動', '整理行李', '返家', '回家', 'check-in', 'check-out', 'check in', 'check out'];
-  const AUTO_IMG_CORE_KEYWORDS = [
-    '牛舌', '拉麵', '壽司', '燒肉', '居酒屋', '鰻魚飯', '豬排', '抹茶', '溫泉', '夜市',
-    '唐吉訶德', '水族館', '動物園', '美術館', '博物館', '展望台', '神社', '商店街', '機場', '滑雪場', '纜車', '遊樂園'
-  ];
 
   // 與 shopping-plugin.js 一致的常見店家別名（跨頁顯示「🛍️ 本站必買」）
   const STORE_ALIAS_GROUPS = [
@@ -125,8 +115,6 @@
     backupDraft: null,         // 雨天備案快編草稿
     backupEditIdx: null,       // null 代表新增備案，否則為編輯索引
     uploadingImg: false,
-    autoImgCache: {},          // { [cacheKey]: { ts, list: [{ url, title, sourceLabel }] } }
-    autoImgInflight: new Set(),// 避免重複並行抓取同一關鍵字
     lightbox: null,            // { dayIdx, itemIdx, title, slides, index, zoom, panX, panY, fromDraft }
     lbTouch: {
       startX: 0, startY: 0, dragging: false, dragX: 0, dragY: 0,
@@ -279,230 +267,26 @@
     return { total: matches.length, unchecked, allDone: unchecked === 0 };
   }
 
-  // ==========================================================================
-  // 2B. 模式 B 自動抓代表實景引擎（維基百科公開 API ＋ 7 天快取 ＋ ⭐ 設為首圖支援）
-  // ==========================================================================
-  function loadAutoImgCache() {
+  function clearLegacyAutoImgCache() {
     try {
-      const raw = localStorage.getItem(AUTO_IMG_CACHE_KEY);
-      if (!raw) return;
-      const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== 'object') return;
-      const now = Date.now();
-      const cleaned = {};
-      Object.keys(parsed).forEach(k => {
-        const entry = parsed[k];
-        if (entry && Array.isArray(entry.list) && (now - (entry.ts || 0)) < AUTO_IMG_TTL_MS) {
-          cleaned[k] = entry;
-        }
-      });
-      state.autoImgCache = cleaned;
+      localStorage.removeItem('smarttravel_spot_auto_img_cache_v1');
     } catch (e) {}
-  }
-
-  function saveAutoImgCache() {
-    try {
-      const keys = Object.keys(state.autoImgCache);
-      if (keys.length > 160) {
-        keys
-          .sort((a, b) => (state.autoImgCache[a]?.ts || 0) - (state.autoImgCache[b]?.ts || 0))
-          .slice(0, keys.length - 140)
-          .forEach(k => { delete state.autoImgCache[k]; });
-      }
-      localStorage.setItem(AUTO_IMG_CACHE_KEY, JSON.stringify(state.autoImgCache));
-    } catch (e) {}
-  }
-
-  function extractSingleDestCity() {
-    let raw = String(state.vm?.tripData?.destination || '').trim();
-    if (!raw) return '';
-    if (raw.includes('・')) raw = raw.split('・').pop().trim();
-    if (/[、,，／]/.test(raw)) raw = raw.split(/[、,，／]/)[0].trim();
-    const prefixes = ['台灣', '臺灣', '日本', '北海道', '韓國', '泰國', '越南', '英國', '法國', '義大利', '瑞士', '德國', '美國'];
-    for (const p of prefixes) {
-      if (raw.startsWith(p) && raw.length > p.length) {
-        raw = raw.slice(p.length).trim();
-        break;
-      }
-    }
-    return raw;
-  }
-
-  function getAutoImgCacheKey(activity) {
-    const cleanAct = String(activity || '').trim().toLowerCase();
-    const dest = extractSingleDestCity().toLowerCase();
-    return `${cleanAct}@@${dest}`;
-  }
-
-  function shouldSkipAutoImage(activity) {
-    const clean = String(activity || '').trim().toLowerCase();
-    if (!clean || clean.length < 2) return true;
-    return AUTO_IMG_SKIP_WORDS.some(w => clean === w || (clean.length <= 6 && clean.includes(w)));
-  }
-
-  function buildSpotSearchQueries(rawActivity) {
-    const clean = String(rawActivity || '')
-      .replace(/[（(【\[].*?[）)\]】]/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-    const queries = [];
-    if (clean) queries.push(clean);
-
-    const firstSeg = clean.split(/[\s＆&＋+・\/／\-－]+/)[0]?.trim();
-    if (firstSeg && firstSeg.length >= 2 && !queries.includes(firstSeg)) {
-      queries.push(firstSeg);
-    }
-
-    for (const kw of AUTO_IMG_CORE_KEYWORDS) {
-      if (clean.includes(kw) && !queries.includes(kw)) {
-        queries.push(kw);
-      }
-    }
-
-    const destCity = extractSingleDestCity();
-    if (destCity && !queries.includes(destCity)) {
-      queries.push(destCity);
-    }
-    return queries;
-  }
-
-  async function queryWikiThumbnails(lang, keyword) {
-    try {
-      const url = `https://${lang}.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(keyword)}&gsrlimit=4&prop=pageimages&piprop=thumbnail&pithumbsize=560&format=json&origin=*`;
-      const res = await fetch(url);
-      if (!res.ok) return [];
-      const data = await res.json();
-      const pages = data?.query?.pages ? Object.values(data.query.pages) : [];
-      pages.sort((a, b) => (a.index || 99) - (b.index || 99));
-      const langLabel = lang === 'zh' ? '中文維基' : (lang === 'ja' ? '日文維基' : '英文維基');
-      return pages
-        .map(p => ({
-          url: p?.thumbnail?.source || '',
-          title: p?.title || keyword,
-          sourceLabel: `${langLabel}：${p?.title || keyword}`
-        }))
-        .filter(item =>
-          item.url &&
-          !/\.svg(\?|$)/i.test(item.url) &&
-          !/map|logo|flag|icon|locator|coat_of_arms|emblem|diagram|blank|commons-logo/i.test(item.url)
-        );
-    } catch (e) {
-      return [];
-    }
-  }
-
-  function getCachedAutoList(activity) {
-    if (!activity) return null;
-    const entry = state.autoImgCache[getAutoImgCacheKey(activity)];
-    return entry && Array.isArray(entry.list) ? entry.list : null;
-  }
-
-  function ensureSpotAutoImage(activity, isDisabled = false) {
-    if (isDisabled || shouldSkipAutoImage(activity)) return;
-    const key = getAutoImgCacheKey(activity);
-    if (state.autoImgCache[key] || state.autoImgInflight.has(key)) return;
-
-    state.autoImgInflight.add(key);
-    (async () => {
-      try {
-        const queries = buildSpotSearchQueries(activity);
-        const collected = [];
-        const seen = new Set();
-
-        for (const q of queries) {
-          const zhHits = await queryWikiThumbnails('zh', q);
-          zhHits.forEach(h => {
-            if (!seen.has(h.url)) {
-              seen.add(h.url);
-              collected.push(h);
-            }
-          });
-          if (collected.length >= 2) break;
-
-          const jaHits = await queryWikiThumbnails('ja', q);
-          jaHits.forEach(h => {
-            if (!seen.has(h.url)) {
-              seen.add(h.url);
-              collected.push(h);
-            }
-          });
-          if (collected.length >= 2) break;
-        }
-
-        state.autoImgCache[key] = { ts: Date.now(), list: collected.slice(0, 4) };
-        saveAutoImgCache();
-      } catch (e) {
-        state.autoImgCache[key] = { ts: Date.now(), list: [] };
-      } finally {
-        state.autoImgInflight.delete(key);
-        renderItineraryStageNow(0);
-        if (state.activeModal === 'spot-edit') {
-          updateSpotAutoBoxInModal();
-        }
-      }
-    })();
   }
 
   /**
-   * 依「模式 B ＋ ⭐ 設為首圖」規則，計算某站的封面與完整左右滑動相簿清單：
-   * - 預設（preferUserCover !== true）：自動代表圖為封面（第 1 張），往左滑為使用者額外加入的照片
-   * - 按下自傳照 ⭐ 首圖（preferUserCover === true）：該自傳照成為封面（排最前），自動代表圖附於後方
+   * 僅讀取使用者自己上傳或加入的照片（不自動抓圖）
    */
   function getSpotGalleryData(itemOrDraft) {
     const userImgs = Array.isArray(itemOrDraft?.images) ? itemOrDraft.images.filter(Boolean) : [];
-    const autoDisabled = Boolean(itemOrDraft?.autoImgDisabled);
-    const activity = String(itemOrDraft?.activity || '').trim();
-    const cachedList = (!autoDisabled && activity) ? (getCachedAutoList(activity) || []) : [];
-
-    let autoSlide = null;
-    if (!autoDisabled) {
-      if (itemOrDraft?.autoImgUrl) {
-        autoSlide = {
-          url: itemOrDraft.autoImgUrl,
-          caption: `✨ 自動代表圖（${activity || '景點'}）`,
-          isAuto: true,
-          userIdx: -1
-        };
-      } else if (cachedList.length > 0) {
-        const idx = Math.max(0, Number(itemOrDraft?.autoImgIdx) || 0) % cachedList.length;
-        const pick = cachedList[idx];
-        autoSlide = {
-          url: pick.url,
-          caption: `✨ 自動代表圖（${pick.sourceLabel}）`,
-          isAuto: true,
-          userIdx: -1
-        };
-      }
-    }
-
-    const userSlides = userImgs.map((url, idx) => ({
+    const slides = userImgs.map((url, idx) => ({
       url,
-      caption: `📸 自傳照片 ${idx + 1}`,
-      isAuto: false,
+      caption: `📸 景點照片 ${idx + 1}`,
       userIdx: idx
     }));
-
-    const preferUser = Boolean(itemOrDraft?.preferUserCover) && userSlides.length > 0;
-    const slides = [];
-    if (preferUser) {
-      userSlides.forEach(s => slides.push(s));
-      if (autoSlide) slides.push(autoSlide);
-    } else {
-      if (autoSlide) slides.push(autoSlide);
-      userSlides.forEach(s => slides.push(s));
-    }
-
-    const isLoading = !autoDisabled && !autoSlide && !shouldSkipAutoImage(activity) &&
-      state.autoImgInflight.has(getAutoImgCacheKey(activity));
-
     return {
       cover: slides[0] || null,
       slides,
-      autoSlide,
-      autoCandidates: cachedList,
-      preferUser,
-      userImgs,
-      isLoading
+      userImgs
     };
   }
 
@@ -1122,65 +906,6 @@
         padding: 1px 5px;
         border-radius: 6px;
         z-index: 2;
-      }
-      .sip-auto-tag {
-        position: absolute;
-        top: 3px;
-        right: 3px;
-        background: rgba(15, 23, 42, 0.68);
-        color: #fde047;
-        font-size: 9px;
-        font-weight: 900;
-        padding: 1px 4px;
-        border-radius: 5px;
-        line-height: 1.2;
-        z-index: 2;
-      }
-      @keyframes sipShimmer {
-        0% { background-position: -200% 0; }
-        100% { background-position: 200% 0; }
-      }
-      .sip-thumb-skel {
-        width: 100%;
-        height: 100%;
-        background: linear-gradient(90deg, #e2e8f0 25%, #f8fafc 50%, #e2e8f0 75%);
-        background-size: 200% 100%;
-        animation: sipShimmer 1.3s infinite linear;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        font-size: 22px;
-      }
-
-      /* 景點快編視窗：自動代表圖管理列 */
-      .sip-auto-row {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        background: #f8fafc;
-        border: 1px solid #e2e8f0;
-        border-radius: 12px;
-        padding: 8px 10px;
-      }
-      .sip-auto-mini-thumb {
-        width: 50px;
-        height: 50px;
-        border-radius: 9px;
-        overflow: hidden;
-        border: 1.5px solid #cbd5e1;
-        flex-shrink: 0;
-        background: #e2e8f0;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        cursor: pointer;
-        position: relative;
-      }
-      .sip-auto-mini-thumb img {
-        width: 100%;
-        height: 100%;
-        object-fit: cover;
-        display: block;
       }
       .sip-cover-active-tag {
         position: absolute;
@@ -2599,29 +2324,18 @@
         const timeRange = `${item.startTime || '--:--'}${item.endTime && item.endTime !== item.startTime ? ' - ' + item.endTime : ''}`;
         const artBg = CATEGORY_ART_BG[cat] || CATEGORY_ART_BG['🔵'];
 
-        // 觸發背景免費自動抓代表圖（有快取則零請求）並計算模式 B 封面與相簿
-        ensureSpotAutoImage(item.activity, Boolean(item.autoImgDisabled));
         const gallery = getSpotGalleryData(item);
 
-        // 左側縮圖（模式 B：預設代表圖封面，按過自傳照 ⭐ 則以自傳照為封面，點擊開啟鎖背景左右滑動燈箱）
+        // 左側縮圖（僅顯示使用者自行上傳的照片；沒傳圖則顯示乾淨的分類色塊圖示）
         let thumbHtml = '';
         if (gallery.cover) {
-          const objPos = gallery.cover.isAuto ? 'center' : (item.focus || 'center');
           thumbHtml = `
             <div class="sip-thumb sip-clickable" data-act="open-img" data-day="${dayIdx}" data-idx="${idx}" title="點擊放大並左右滑動看全部照片">
-              <img src="${esc(gallery.cover.url)}" style="object-position:${esc(objPos)};"
+              <img src="${esc(gallery.cover.url)}" style="object-position:${esc(item.focus || 'center')};"
                    onerror="this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.style.display='flex';" alt="" />
               <div class="sip-thumb-art" style="display:none;background:${artBg};">${catDisplay}</div>
               <span class="sip-seq-badge" style="background:${esc(dayColor)};">${idx + 1}</span>
-              ${gallery.cover.isAuto ? `<span class="sip-auto-tag" title="依景點自動抓取的代表圖">✨</span>` : ''}
               ${gallery.slides.length > 1 ? `<span class="sip-photo-more">📷 ${gallery.slides.length}</span>` : ''}
-            </div>
-          `;
-        } else if (gallery.isLoading) {
-          thumbHtml = `
-            <div class="sip-thumb ${isSingleDayEdit ? 'sip-clickable' : ''}" ${isSingleDayEdit ? `data-act="open-spot-edit" data-day="${dayIdx}" data-idx="${idx}"` : ''}>
-              <div class="sip-thumb-skel">${catDisplay}</div>
-              <span class="sip-seq-badge" style="background:${esc(dayColor)};">${idx + 1}</span>
             </div>
           `;
         } else {
@@ -2932,60 +2646,10 @@
         : [],
       images: Array.isArray(item.images) ? [...item.images] : [],
       focus: item.focus || 'center',
-      preferUserCover: Boolean(item.preferUserCover),
-      autoImgDisabled: Boolean(item.autoImgDisabled),
-      autoImgIdx: Number(item.autoImgIdx) || 0,
-      autoImgUrl: item.autoImgUrl || '',
-      origActivity: item.activity || '',
       tempImageUrl: '',
       moveTargetDay: dayIdx
     };
-    ensureSpotAutoImage(state.spotDraft.activity, state.spotDraft.autoImgDisabled);
     renderSpotEditModal();
-  }
-
-  function buildSpotAutoBoxHtml(d) {
-    if (!d) return '';
-    const gal = getSpotGalleryData(d);
-    const autoSlide = gal.autoSlide;
-    const isAutoCover = Boolean(autoSlide && !gal.preferUser);
-    const canCycle = gal.autoCandidates.length > 1;
-
-    if (d.autoImgDisabled) {
-      return `
-        <div class="sip-auto-row" style="justify-content:space-between;">
-          <span style="font-size:11.5px;font-weight:800;color:#64748b;">🚫 此站已關閉自動抓取代表圖</span>
-          <button type="button" class="sip-tiny-btn sip-blue" data-act="toggle-draft-auto">✨ 重新開啟</button>
-        </div>
-      `;
-    }
-
-    return `
-      <div class="sip-auto-row">
-        <div class="sip-auto-mini-thumb" ${autoSlide ? 'data-act="zoom-draft-auto"' : ''} title="${autoSlide ? '點擊預覽代表圖' : ''}">
-          ${autoSlide
-            ? `<img src="${esc(autoSlide.url)}" alt="" />${isAutoCover ? '<span class="sip-cover-active-tag" style="font-size:8px;padding:0 3px;">★首圖</span>' : ''}`
-            : `<span style="font-size:18px;">${gal.isLoading ? '⏳' : '✨'}</span>`}
-        </div>
-        <div style="flex:1;min-width:0;">
-          <div style="font-size:11.5px;font-weight:900;color:#0f172a;">
-            ${autoSlide ? (isAutoCover ? '✨ 自動代表圖（目前首圖）' : '✨ 自動代表圖（點入可滑動看）') : (gal.isLoading ? '⏳ 正在搜尋景點代表圖...' : '✨ 尚未抓到此站代表圖')}
-          </div>
-          <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px;">
-            ${(autoSlide && !isAutoCover) ? `<button type="button" class="sip-tiny-btn" style="height:23px;background:#fef3c7;border-color:#fcd34d;color:#b45309;" data-act="cover-draft-auto">⭐ 設為首圖</button>` : ''}
-            ${canCycle ? `<button type="button" class="sip-tiny-btn sip-blue" style="height:23px;" data-act="cycle-draft-auto">🔄 換一張 (${(d.autoImgIdx % gal.autoCandidates.length) + 1}/${gal.autoCandidates.length})</button>` : ''}
-            <button type="button" class="sip-tiny-btn" style="height:23px;" data-act="toggle-draft-auto">🚫 停用</button>
-          </div>
-        </div>
-      </div>
-    `;
-  }
-
-  function updateSpotAutoBoxInModal() {
-    const host = document.getElementById('sip-draft-auto-host');
-    if (host && state.spotDraft) {
-      host.innerHTML = buildSpotAutoBoxHtml(state.spotDraft);
-    }
   }
 
   function syncSpotInputsToDraft() {
@@ -3165,10 +2829,10 @@
             <!-- 景點相簿與封面裁切對焦 -->
             <div class="sip-form-card">
               <div style="display:flex;align-items:center;justify-content:space-between;">
-                <span style="font-size:11.5px;font-weight:900;color:#334155;">🖼️ 景點照片 ＆ 自動代表圖 (${d.images.length} 張自傳)</span>
+                <span style="font-size:11.5px;font-weight:900;color:#334155;">🖼️ 景點照片相簿 (${d.images.length})</span>
                 ${d.images.length > 0 ? `
                   <div style="display:flex;align-items:center;gap:3px;">
-                    <span style="font-size:10px;font-weight:800;color:#64748b;">自傳焦點:</span>
+                    <span style="font-size:10px;font-weight:800;color:#64748b;">焦點:</span>
                     ${focusBtns.map(fb => `
                       <button type="button" class="sip-move-btn" style="${d.focus === fb.pos ? 'background:#0284c7;color:#fff;' : ''}"
                               data-act="pick-focus" data-pos="${esc(fb.pos)}" title="對焦調整">${fb.lbl}</button>
@@ -3177,24 +2841,17 @@
                 ` : ''}
               </div>
 
-              <!-- 模式 B 自動代表圖狀態與控制（換圖 / ⭐ 設回首圖 / 停用） -->
-              <div id="sip-draft-auto-host">${buildSpotAutoBoxHtml(d)}</div>
-
               ${d.images.length > 0 ? `
                 <div class="sip-img-strip">
-                  ${d.images.map((src, i) => {
-                    const gal = getSpotGalleryData(d);
-                    const isThisCover = gal.preferUser ? (i === 0) : (!gal.autoSlide && i === 0);
-                    return `
-                      <div class="sip-img-card">
-                        <img src="${esc(src)}" data-act="zoom-draft-img" data-img-idx="${i}" alt="" />
-                        <button type="button" class="sip-img-del" data-act="del-draft-img" data-img-idx="${i}">✕</button>
-                        ${isThisCover
-                          ? `<span class="sip-cover-active-tag">★ 首圖</span>`
-                          : `<button type="button" class="sip-img-cover" data-act="cover-draft-img" data-img-idx="${i}">⭐ 首圖</button>`}
-                      </div>
-                    `;
-                  }).join('')}
+                  ${d.images.map((src, i) => `
+                    <div class="sip-img-card">
+                      <img src="${esc(src)}" data-act="zoom-draft-img" data-img-idx="${i}" alt="" />
+                      <button type="button" class="sip-img-del" data-act="del-draft-img" data-img-idx="${i}">✕</button>
+                      ${i === 0
+                        ? `<span class="sip-cover-active-tag">★ 首圖</span>`
+                        : `<button type="button" class="sip-img-cover" data-act="cover-draft-img" data-img-idx="${i}">⭐ 首圖</button>`}
+                    </div>
+                  `).join('')}
                 </div>
               ` : ''}
 
@@ -3266,17 +2923,10 @@
     const cleanTickets = (d.tickets || []).filter(t => String(t.type || '').trim() || String(t.price || '').trim());
     item.tickets = cleanTickets.length > 0 ? cleanTickets : false;
     item.images = Array.isArray(d.images) && d.images.length > 0 ? [...d.images] : false;
-    item.preferUserCover = Boolean(d.preferUserCover && Array.isArray(d.images) && d.images.length > 0);
-    item.autoImgDisabled = Boolean(d.autoImgDisabled);
-
-    // 若使用者更改了景點名稱，重置自動代表圖索引讓系統自動抓新景點的代表實景
-    if (String(d.activity || '').trim() !== String(d.origActivity || '').trim()) {
-      item.autoImgIdx = 0;
-      item.autoImgUrl = '';
-    } else {
-      item.autoImgIdx = Number(d.autoImgIdx) || 0;
-      item.autoImgUrl = d.autoImgUrl || '';
-    }
+    delete item.preferUserCover;
+    delete item.autoImgDisabled;
+    delete item.autoImgIdx;
+    delete item.autoImgUrl;
 
     // 處理開始時間變更（維持與 index.html 相同的智慧交通推算邏輯）
     if (d.startTime && d.startTime !== d.origStartTime) {
@@ -3789,7 +3439,6 @@
       fromDraft,
       title: targetObj.activity || '景點照片',
       slides: gal.slides,
-      autoCandidatesCount: gal.autoCandidates.length,
       index: Math.min(Math.max(0, startIndex), gal.slides.length - 1),
       zoom: 1,
       panX: 0,
@@ -3885,15 +3534,11 @@
 
             ${total > 1 ? `<span class="sip-lb-pill sip-tnum" style="cursor:default;">${lb.index + 1} / ${total}</span>` : ''}
 
-            ${canEdit ? (
+            ${(canEdit && total > 1) ? (
               isCover
                 ? `<span class="sip-lb-pill sip-star-on" style="cursor:default;">★ 目前首圖</span>`
                 : `<button type="button" class="sip-lb-pill sip-star-act" data-lb-act="set-cover">⭐ 設為首圖</button>`
             ) : ''}
-
-            ${(canEdit && cur.isAuto && lb.autoCandidatesCount > 1) ? `
-              <button type="button" class="sip-lb-pill" data-lb-act="cycle-auto">🔄 換代表圖</button>
-            ` : ''}
           </div>
         </div>
       </div>
@@ -3943,17 +3588,11 @@
       const targetObj = lb.fromDraft
         ? state.spotDraft
         : state.vm?.tripData?.itinerary?.[lb.dayIdx]?.items?.[lb.itemIdx];
-      if (!curSlide || !targetObj) return;
+      if (!curSlide || !targetObj || !Array.isArray(targetObj.images)) return;
 
-      if (curSlide.isAuto) {
-        targetObj.preferUserCover = false;
-        showToast('⭐ 已將「自動代表圖」設為首圖');
-      } else if (Array.isArray(targetObj.images) && curSlide.userIdx >= 0 && targetObj.images[curSlide.userIdx]) {
-        if (curSlide.userIdx > 0) {
-          const picked = targetObj.images.splice(curSlide.userIdx, 1)[0];
-          targetObj.images.unshift(picked);
-        }
-        targetObj.preferUserCover = true;
+      if (curSlide.userIdx > 0 && targetObj.images[curSlide.userIdx]) {
+        const picked = targetObj.images.splice(curSlide.userIdx, 1)[0];
+        targetObj.images.unshift(picked);
         showToast('⭐ 已將此照片設為首圖');
       }
 
@@ -3962,26 +3601,6 @@
       lb.index = 0;
       resetLightboxZoom();
       renderLightbox();
-      if (lb.fromDraft) renderSpotEditModal();
-      else scheduleRender(true);
-    } else if (act === 'cycle-auto' && state.vm?.isEditor) {
-      const targetObj = lb.fromDraft
-        ? state.spotDraft
-        : state.vm?.tripData?.itinerary?.[lb.dayIdx]?.items?.[lb.itemIdx];
-      if (!targetObj) return;
-      const cached = getCachedAutoList(targetObj.activity) || [];
-      if (cached.length < 2) return;
-      const nextIdx = ((Number(targetObj.autoImgIdx) || 0) + 1) % cached.length;
-      targetObj.autoImgIdx = nextIdx;
-      targetObj.autoImgUrl = cached[nextIdx]?.url || '';
-
-      const nextGal = getSpotGalleryData(targetObj);
-      lb.slides = nextGal.slides;
-      const autoPos = lb.slides.findIndex(s => s.isAuto);
-      if (autoPos >= 0) lb.index = autoPos;
-      resetLightboxZoom();
-      renderLightbox();
-      showToast(`🔄 已換為候選代表圖 ${nextIdx + 1} / ${cached.length}`);
       if (lb.fromDraft) renderSpotEditModal();
       else scheduleRender(true);
     }
@@ -4288,54 +3907,20 @@
       syncSpotInputsToDraft();
       const rmIdx = Number(el.getAttribute('data-img-idx'));
       state.spotDraft.images.splice(rmIdx, 1);
-      if (state.spotDraft.images.length === 0) state.spotDraft.preferUserCover = false;
       renderSpotEditModal();
     } else if (act === 'cover-draft-img' && state.spotDraft) {
       syncSpotInputsToDraft();
       const ii = Number(el.getAttribute('data-img-idx'));
-      if (!isNaN(ii) && state.spotDraft.images[ii]) {
-        if (ii > 0) {
-          const picked = state.spotDraft.images.splice(ii, 1)[0];
-          state.spotDraft.images.unshift(picked);
-        }
-        state.spotDraft.preferUserCover = true;
+      if (!isNaN(ii) && ii > 0 && state.spotDraft.images[ii]) {
+        const picked = state.spotDraft.images.splice(ii, 1)[0];
+        state.spotDraft.images.unshift(picked);
         renderSpotEditModal();
         showToast('⭐ 已將此照片設為首圖');
       }
-    } else if (act === 'cover-draft-auto' && state.spotDraft) {
-      syncSpotInputsToDraft();
-      state.spotDraft.preferUserCover = false;
-      renderSpotEditModal();
-      showToast('⭐ 已將「自動代表圖」設回首圖');
-    } else if (act === 'cycle-draft-auto' && state.spotDraft) {
-      syncSpotInputsToDraft();
-      const cached = getCachedAutoList(state.spotDraft.activity) || [];
-      if (cached.length > 1) {
-        const nextIdx = ((Number(state.spotDraft.autoImgIdx) || 0) + 1) % cached.length;
-        state.spotDraft.autoImgIdx = nextIdx;
-        state.spotDraft.autoImgUrl = cached[nextIdx]?.url || '';
-        renderSpotEditModal();
-        showToast(`🔄 已切換代表圖 ${nextIdx + 1} / ${cached.length}`);
-      }
-    } else if (act === 'toggle-draft-auto' && state.spotDraft) {
-      syncSpotInputsToDraft();
-      state.spotDraft.autoImgDisabled = !state.spotDraft.autoImgDisabled;
-      if (!state.spotDraft.autoImgDisabled) {
-        ensureSpotAutoImage(state.spotDraft.activity, false);
-      }
-      renderSpotEditModal();
-      showToast(state.spotDraft.autoImgDisabled ? '🚫 已關閉此站自動代表圖' : '✨ 已重新開啟自動代表圖');
-    } else if (act === 'zoom-draft-auto' && state.spotDraft) {
-      syncSpotInputsToDraft();
-      const gal = getSpotGalleryData(state.spotDraft);
-      const pos = gal.slides.findIndex(s => s.isAuto);
-      openSpotLightbox(state.modalDayIdx, state.modalItemIdx, pos >= 0 ? pos : 0, true);
     } else if (act === 'zoom-draft-img' && state.spotDraft) {
       syncSpotInputsToDraft();
       const ii = Number(el.getAttribute('data-img-idx')) || 0;
-      const gal = getSpotGalleryData(state.spotDraft);
-      const pos = gal.slides.findIndex(s => !s.isAuto && s.userIdx === ii);
-      openSpotLightbox(state.modalDayIdx, state.modalItemIdx, pos >= 0 ? pos : 0, true);
+      openSpotLightbox(state.modalDayIdx, state.modalItemIdx, ii, true);
     } else if (act === 'save-spot') {
       saveSpotEditModal();
     } else if (act === 'delete-spot') {
@@ -4456,7 +4041,7 @@
 
   function attachToVue(vm) {
     state.vm = vm;
-    loadAutoImgCache();
+    clearLegacyAutoImgCache();
     injectStyles();
     ensureOverlayDom();
 
