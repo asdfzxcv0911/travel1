@@ -569,7 +569,7 @@
         -webkit-tap-highlight-color: transparent;
       }
 
-      /* 📜 橫向捲動智慧跑馬燈主橫條 */
+      /* 📜 橫向捲動智慧跑馬燈主橫條（精瘦緊湊高度：手機 28px / 桌機 30px） */
       #smp-marquee-bar {
         width: 100%;
         position: relative;
@@ -579,22 +579,29 @@
       }
       .smp-bar-inner {
         width: 100%;
-        min-height: 34px;
+        height: 28px;
         display: flex;
         align-items: center;
-        gap: 6px;
-        padding-right: 8px;
+        gap: 5px;
+        padding-right: 6px;
+      }
+      @media (min-width: 768px) {
+        .smp-bar-inner { height: 30px; }
       }
       .smp-viewport {
         flex: 1;
         min-width: 0;
+        height: 100%;
         overflow: hidden;
-        padding: 7px 0;
+        padding: 0;
+        margin: 0;
         cursor: pointer;
         border: none;
         background: transparent;
         text-align: left;
         color: inherit;
+        display: flex;
+        align-items: center;
       }
 
       /* GPU 加速無縫橫向捲動（滑鼠移入暫停方便閱讀） */
@@ -617,43 +624,46 @@
       .smp-seg {
         display: inline-flex;
         align-items: center;
-        gap: 18px;
-        padding-right: 36px;
-        font-size: 12.5px;
+        gap: 16px;
+        padding-right: 32px;
+        font-size: 12px;
         font-weight: 900;
+        line-height: 1;
         letter-spacing: 0.2px;
       }
       .smp-item-inline {
         display: inline-flex;
         align-items: center;
-        gap: 5px;
+        gap: 4px;
       }
       .smp-tag-pill {
-        padding: 1px 7px;
-        border-radius: 6px;
-        font-size: 10.5px;
+        padding: 1.5px 6px;
+        border-radius: 5px;
+        font-size: 10px;
         font-weight: 900;
+        line-height: 1.15;
         white-space: nowrap;
       }
       .smp-sep-dot {
         opacity: 0.55;
-        font-size: 11px;
+        font-size: 10.5px;
       }
 
       .smp-bar-acts {
         display: flex;
         align-items: center;
-        gap: 5px;
+        gap: 4px;
         flex-shrink: 0;
         z-index: 2;
       }
       .smp-bar-btn {
-        height: 24px;
-        padding: 0 8px;
+        height: 20px;
+        padding: 0 7px;
         border: none;
-        border-radius: 8px;
-        font-size: 11px;
+        border-radius: 6px;
+        font-size: 10.5px;
         font-weight: 900;
+        line-height: 1;
         cursor: pointer;
         display: inline-flex;
         align-items: center;
@@ -664,18 +674,18 @@
       }
       .smp-bar-btn:hover { filter: brightness(1.1); }
 
-      /* 編輯模式待命細條（沒播報時僅 26px，方便隨時打開設定或手動插播） */
+      /* 編輯模式待命細條（僅 24px，方便隨時打開設定或手動插播） */
       .smp-idle-bar {
         width: 100%;
-        min-height: 26px;
+        height: 24px;
         background: #f8fafc;
         color: #64748b;
-        padding: 3px 10px;
+        padding: 0 10px;
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 8px;
-        font-size: 11px;
+        font-size: 10.5px;
         font-weight: 800;
       }
       .smp-idle-text {
@@ -685,16 +695,20 @@
         cursor: pointer;
       }
       .smp-idle-btn {
+        height: 18px;
         border: 1px solid #cbd5e1;
         background: #ffffff;
         color: #334155;
-        border-radius: 7px;
-        padding: 2px 8px;
-        font-size: 10.5px;
+        border-radius: 5px;
+        padding: 0 7px;
+        font-size: 10px;
         font-weight: 900;
+        line-height: 1;
         cursor: pointer;
         white-space: nowrap;
         flex-shrink: 0;
+        display: inline-flex;
+        align-items: center;
       }
       .smp-idle-btn:hover { background: #f1f5f9; }
 
