@@ -353,6 +353,11 @@
         display: none !important;
       }
 
+      /* 確保主程式全域確認／提示視窗永遠置於所有外掛彈窗最上層，絕不被編輯視窗蓋住 */
+      #app > .fixed[class*="z-[500]"] {
+        z-index: 880 !important;
+      }
+
       /* 方案 A：收緊主內容區頂部留白（僅於 TRIP 行程頁生效，不影響大廳） */
       body.sip-compact-trip #app .max-w-5xl.pb-12 {
         padding-top: 8px !important;
@@ -1526,12 +1531,12 @@
 
       /* ====================================================================
        * 彈窗樣式：景點快編 / 交通快編 / 日系轉乘票卡 / 備案編輯 / 整天對調
-       * z-index: 730（低於原生大圖放大鏡 z-[800]），移除毛玻璃與殘留 transform 防閃爍
+       * z-index: 480（高於工具列 450、低於全域確認視窗與大圖 800），移除毛玻璃與殘留 transform 防閃爍
        * ==================================================================== */
       .sip-backdrop {
         position: fixed;
         inset: 0;
-        z-index: 730;
+        z-index: 480;
         background: rgba(15, 23, 42, 0.76);
         display: flex;
         align-items: center;
@@ -4242,13 +4247,24 @@
         return;
       }
       if (e.key === 'Escape' && state.activeModal) {
-        if (vm.activeImage) return;
+        if (vm.activeImage || vm.confirmDialog?.show || vm.alertDialog?.show) return;
         closeModal();
       }
     });
 
     // 使用 flush: 'post' 確保切分頁與切天數瞬間零閃爍
     if (typeof vm.$watch === 'function') {
+      vm.$watch(
+        () => Boolean(vm.confirmDialog?.show || vm.alertDialog?.show),
+        (dialogOpen) => {
+          // 若於確認視窗點「取消」且編輯彈窗仍開著，補回背景捲動鎖定
+          if (!dialogOpen && state.activeModal) {
+            document.body.style.overflow = 'hidden';
+            document.documentElement.style.overflow = 'hidden';
+          }
+        },
+        { flush: 'post' }
+      );
       vm.$watch(() => vm.appState, () => {
         tryAutoSelectToday();
         scheduleRender(true);
