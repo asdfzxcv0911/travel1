@@ -5,8 +5,8 @@
  * 特點：完全不修改 index.html 與其他外掛，支援台灣與各國旅遊共用
  * 內含 7 大實戰升級：
  *   1. 🔗 跨頁自動連動「📅 行程 ⇄ 🛍️ 購物」：行程符合店家關鍵字自動亮出「🛍️ 本站必買 (N)」，點開當場掃貨
- *   2. 🏪 雙視圖模式（「🗂️ 清單卡片」⇄「🏪 依店家分組」），進店一秒集中所有代購與自用品
- *   3. 💰 動態小計看板：依目前篩選（對象 / 店家 / 待買 / 已買）即時呈現已購進度、外幣合計與台幣小計
+ *   2. 🏪 雙視圖模式（「🗂️ 卡片」⇄「🏪 店家」整合於標題列），進店一秒集中所有代購與自用品
+ *   3. 💰 方案 A 精緻緊湊漸層進度條：保留莓紅質感並大幅瘦身，即時呈現已購進度、外幣與台幣小計
  *   4. 📋 代購一鍵複製 LINE 請款明細：篩選特定對象時自動排版品名、數量、外幣、台幣與總額
  *   5. 💸 買完一鍵／批次轉入【花費】記帳：自動寫入「購物」分類並防重複入帳（刪除花費後可重新轉入）
  *   6. 🔎 全螢幕「給店員看」找貨大字卡 ＋ ✏️ 店家與對象快選膠囊編輯器（支援多圖上傳與設首圖）
@@ -37,7 +37,7 @@
     uploadingImg: false,       // 圖片上傳中狀態
     finderIds: [],             // 找貨大字卡當前可切換的商品 ID 清單
     finderIndex: 0,            // 找貨大字卡當前索引
-    haulContext: null,         // { title, matchQuery, itemsIds } 跨頁行程掃貨彈窗資訊
+    haulContext: null,         // { activityText, firstStore } 跨頁行程掃貨彈窗資訊
     microQueued: false,
     badgeQueued: false,
     lastStageHtml: '',
@@ -155,7 +155,6 @@
 
     for (const tk of storeTokens) {
       if (textContainsKeyword(actLow, tk)) return true;
-      // 反向匹配：若行程寫「唐吉訶德」而店家寫「唐吉訶德 仙台西口店」
       const actCore = activity.replace(/[\s(（【\[].*$/, '').trim();
       if (actCore.length >= 2 && textContainsKeyword(tk, actCore)) return true;
     }
@@ -253,7 +252,7 @@
       return state.vm.detectCurrencyByDestination(dest);
     }
     const d = String(dest || '').toUpperCase();
-    if (d.includes('日') || d.includes('東京') || d.includes('大阪') || d.includes('沖繩') || d.includes('北海道') || d.includes('京都') || d.includes('福岡')) return 'JPY';
+    if (d.includes('日') || d.includes('東京') || d.includes('大阪') || d.includes('沖繩') || d.includes('北海道') || d.includes('京都') || d.includes('福岡') || d.includes('仙台')) return 'JPY';
     if (d.includes('韓') || d.includes('首爾') || d.includes('釜山') || d.includes('濟州')) return 'KRW';
     if (d.includes('泰') || d.includes('曼谷') || d.includes('清邁')) return 'THB';
     if (d.includes('美') || d.includes('紐約') || d.includes('洛杉磯')) return 'USD';
@@ -453,7 +452,9 @@
   }
 
   function getFilteredItems() {
-    const list = Array.isArray(state.vm?.tripData?.shoppingList) ? state.vm.tripData.shoppingList : [];
+    const list = Array.isArray(state.vm?.tripData?.shoppingList)
+      ? state.vm.tripData.shoppingList.filter(Boolean)
+      : [];
     if (state.filterType === 'UNCHECKED') return list.filter(i => !i.isChecked);
     if (state.filterType === 'CHECKED') return list.filter(i => Boolean(i.isChecked));
     if (state.filterType === 'OWNER') {
@@ -1728,7 +1729,6 @@
       const seenWraps = new Set();
 
       if (isOverviewOrReadonly) {
-        // 預覽 / 總行程模式：掃描行程卡片標題 <h4>
         const h4Nodes = appEl.querySelectorAll('h4');
         h4Nodes.forEach(h4 => {
           const activityText = String(h4.textContent || '').trim();
@@ -1769,7 +1769,6 @@
           seenWraps.add(wrap);
         });
       } else {
-        // 單日編輯模式：掃描行程名稱輸入框
         const inputs = appEl.querySelectorAll('input[placeholder="行程名稱"]');
         inputs.forEach(inp => {
           const activityText = String(inp.value || '').trim();
@@ -1814,7 +1813,6 @@
         });
       }
 
-      // 清理所有過期或殘留的徽章
       appEl.querySelectorAll('.ssp-spot-badge-wrap').forEach(w => {
         if (!seenWraps.has(w)) w.remove();
       });
@@ -2067,7 +2065,7 @@
   }
 
   // ==========================================================================
-  // 9. 渲染購物主舞台（零閃爍同步替換）
+  // 9. 渲染購物主舞台（零閃爍同步替換 ＋ 方案 A 緊湊進度條）
   // ==========================================================================
   function renderShoppingStageNow(retryCount = 0) {
     const vm = state.vm;
@@ -2105,168 +2103,171 @@
 
     try {
       const owners = getUniqueOwners();
-    const owners = getUniqueOwners();
-    const stores = getUniqueStores();
+      const stores = getUniqueStores();
 
-    // 若原本篩選的對象／店家已被刪除，自動回到 ALL
-    if (state.filterType === 'OWNER' && !owners.includes(state.filterValue)) {
-      state.filterType = 'ALL';
-      state.filterValue = '';
-    }
-    if (state.filterType === 'STORE' && state.filterValue !== '__NONE__' && !stores.includes(state.filterValue)) {
-      state.filterType = 'ALL';
-      state.filterValue = '';
-    }
+      if (state.filterType === 'OWNER' && !owners.includes(state.filterValue)) {
+        state.filterType = 'ALL';
+        state.filterValue = '';
+      }
+      if (state.filterType === 'STORE' && state.filterValue !== '__NONE__' && !stores.includes(state.filterValue)) {
+        state.filterType = 'ALL';
+        state.filterValue = '';
+      }
 
-    const filteredItems = getFilteredItems();
-    const stats = computeListStats(filteredItems);
-    const unsyncedChecked = vm.isEditor
-      ? filteredItems.filter(i => i.isChecked && !isItemSyncedToExpense(i))
-      : [];
+      const filteredItems = getFilteredItems();
+      const stats = computeListStats(filteredItems);
+      const unsyncedChecked = vm.isEditor
+        ? filteredItems.filter(i => i.isChecked && !isItemSyncedToExpense(i))
+        : [];
 
-    // 計算動態儀表板標題（方案 A 精緻緊湊條）
-    let scopeLabel = '全體購物預估';
-    let copyLabel = '購物清單';
-    if (state.filterType === 'UNCHECKED') {
-      scopeLabel = '🛒 待買預估';
-      copyLabel = '待買清單';
-    } else if (state.filterType === 'CHECKED') {
-      scopeLabel = '✅ 已購小計';
-      copyLabel = '已購清單';
-    } else if (state.filterType === 'OWNER') {
-      scopeLabel = `🏷️ ${state.filterValue} 代購小計`;
-      copyLabel = `代購清單（${state.filterValue}）`;
-    } else if (state.filterType === 'STORE') {
-      const sName = state.filterValue === '__NONE__' ? '未指定店家' : state.filterValue;
-      scopeLabel = `🏪 ${sName} 掃貨`;
-      copyLabel = `${sName} 掃貨清單`;
-    }
+      // 計算動態儀表板標題（方案 A 精緻緊湊條）
+      let scopeLabel = '全體購物預估';
+      let copyLabel = '購物清單';
+      if (state.filterType === 'UNCHECKED') {
+        scopeLabel = '🛒 待買預估';
+        copyLabel = '待買清單';
+      } else if (state.filterType === 'CHECKED') {
+        scopeLabel = '✅ 已購小計';
+        copyLabel = '已購清單';
+      } else if (state.filterType === 'OWNER') {
+        scopeLabel = `🏷️ ${state.filterValue} 代購小計`;
+        copyLabel = `代購清單（${state.filterValue}）`;
+      } else if (state.filterType === 'STORE') {
+        const sName = state.filterValue === '__NONE__' ? '未指定店家' : state.filterValue;
+        scopeLabel = `🏪 ${sName} 掃貨`;
+        copyLabel = `${sName} 掃貨清單`;
+      }
 
-    const foreignSummaryStr = stats.foreignEntries.length > 0
-      ? stats.foreignEntries.map(([c, amt]) => fmtCurrency(amt, c)).join(' ＋ ')
-      : '';
-    const foreignInlineHtml = foreignSummaryStr
-      ? `<span class="ssp-dash-foreign">(${esc(foreignSummaryStr)})</span>`
-      : '';
+      const foreignSummaryStr = stats.foreignEntries.length > 0
+        ? stats.foreignEntries.map(([c, amt]) => fmtCurrency(amt, c)).join(' ＋ ')
+        : '';
+      const foreignInlineHtml = foreignSummaryStr
+        ? `<span class="ssp-dash-foreign">(${esc(foreignSummaryStr)})</span>`
+        : '';
 
-    const copyBtnShort = state.filterType === 'OWNER' ? '📋 請款' : '📋 複製';
+      const copyBtnShort = state.filterType === 'OWNER' ? '📋 請款' : '📋 複製';
 
-    const dashHtml = allItems.length > 0
-      ? `
-        <div class="ssp-dash">
-          <div class="ssp-dash-top">
-            <div class="ssp-dash-left">
-              <div class="ssp-dash-amt-row">
-                <span class="ssp-dash-twd">${esc(fmtCurrency(stats.totalTWD, 'TWD'))}</span>
-                ${foreignInlineHtml}
+      const dashHtml = allItems.length > 0
+        ? `
+          <div class="ssp-dash">
+            <div class="ssp-dash-top">
+              <div class="ssp-dash-left">
+                <div class="ssp-dash-amt-row">
+                  <span class="ssp-dash-twd">${esc(fmtCurrency(stats.totalTWD, 'TWD'))}</span>
+                  ${foreignInlineHtml}
+                </div>
+                <div class="ssp-dash-meta">
+                  ${esc(scopeLabel)} · 已買 ${stats.checkedCount}/${stats.totalCount} (${stats.pct}%)
+                </div>
               </div>
-              <div class="ssp-dash-meta">
-                ${esc(scopeLabel)} · 已買 ${stats.checkedCount}/${stats.totalCount} (${stats.pct}%)
-              </div>
-            </div>
-            ${filteredItems.length > 0 ? `
-              <div class="ssp-dash-actions">
-                <button type="button" class="ssp-dash-btn ${state.filterType === 'OWNER' ? 'ssp-yellow' : ''}"
-                        data-act="copy-summary" data-header="${esc(copyLabel)}"
-                        title="${state.filterType === 'OWNER' ? `複製「${esc(state.filterValue)}」LINE 請款明細` : '複製目前清單明細'}">
-                  ${copyBtnShort}
-                </button>
-                ${unsyncedChecked.length > 0 ? `
-                  <button type="button" class="ssp-dash-btn ssp-yellow" data-act="batch-sync-expense" title="將已購商品批次轉入花費">
-                    💸 入帳(${unsyncedChecked.length})
+              ${filteredItems.length > 0 ? `
+                <div class="ssp-dash-actions">
+                  <button type="button" class="ssp-dash-btn ${state.filterType === 'OWNER' ? 'ssp-yellow' : ''}"
+                          data-act="copy-summary" data-header="${esc(copyLabel)}"
+                          title="${state.filterType === 'OWNER' ? `複製「${esc(state.filterValue)}」LINE 請款明細` : '複製目前清單明細'}">
+                    ${copyBtnShort}
                   </button>
-                ` : ''}
-              </div>
-            ` : ''}
+                  ${unsyncedChecked.length > 0 ? `
+                    <button type="button" class="ssp-dash-btn ssp-yellow" data-act="batch-sync-expense" title="將已購商品批次轉入花費">
+                      💸 入帳(${unsyncedChecked.length})
+                    </button>
+                  ` : ''}
+                </div>
+              ` : ''}
+            </div>
+            <div class="ssp-prog-track"><div class="ssp-prog-fill" style="width:${stats.pct}%;"></div></div>
           </div>
-          <div class="ssp-prog-track"><div class="ssp-prog-fill" style="width:${stats.pct}%;"></div></div>
-        </div>
-      `
-      : '';
+        `
+        : '';
 
-    // 視圖切換整合進標題列，下方僅保留單行緊湊篩選膠囊
-    const viewToggleHtml = allItems.length > 0
-      ? `
-        <div class="ssp-seg-toggle">
-          <button type="button" class="ssp-seg-opt ${state.viewMode === 'cards' ? 'ssp-active' : ''}" data-act="view-mode" data-mode="cards">🗂️ 卡片</button>
-          <button type="button" class="ssp-seg-opt ${state.viewMode === 'stores' ? 'ssp-active' : ''}" data-act="view-mode" data-mode="stores">🏪 店家</button>
-        </div>
-      `
-      : '';
+      // 視圖切換整合進標題列，下方僅保留單行緊湊篩選膠囊
+      const viewToggleHtml = allItems.length > 0
+        ? `
+          <div class="ssp-seg-toggle">
+            <button type="button" class="ssp-seg-opt ${state.viewMode === 'cards' ? 'ssp-active' : ''}" data-act="view-mode" data-mode="cards">🗂️ 卡片</button>
+            <button type="button" class="ssp-seg-opt ${state.viewMode === 'stores' ? 'ssp-active' : ''}" data-act="view-mode" data-mode="stores">🏪 店家</button>
+          </div>
+        `
+        : '';
 
-    let controlsHtml = '';
-    if (allItems.length > 0) {
-      const uncheckedTotal = allItems.filter(i => !i.isChecked).length;
-      const checkedTotal = allItems.filter(i => i.isChecked).length;
+      let controlsHtml = '';
+      if (allItems.length > 0) {
+        const uncheckedTotal = allItems.filter(i => !i.isChecked).length;
+        const checkedTotal = allItems.filter(i => i.isChecked).length;
 
-      controlsHtml = `
-        <div class="ssp-filter-scroll">
-          <button type="button" class="ssp-pill ${state.filterType === 'ALL' ? 'ssp-active' : ''}" data-act="filter" data-ftype="ALL">
-            📋 全部 (${allItems.length})
-          </button>
-          <button type="button" class="ssp-pill ${state.filterType === 'UNCHECKED' ? 'ssp-active' : ''}" data-act="filter" data-ftype="UNCHECKED">
-            🛒 待買 (${uncheckedTotal})
-          </button>
-          <button type="button" class="ssp-pill ${state.filterType === 'CHECKED' ? 'ssp-active' : ''}" data-act="filter" data-ftype="CHECKED">
-            ✅ 已買 (${checkedTotal})
-          </button>
-          ${owners.length > 0 ? `<span class="ssp-filter-sep"></span>` : ''}
-          ${owners.map(o => `
-            <button type="button" class="ssp-pill ssp-owner ${state.filterType === 'OWNER' && state.filterValue === o ? 'ssp-active' : ''}"
-                    data-act="filter" data-ftype="OWNER" data-fval="${esc(o)}">
-              🏷️ ${esc(o)}
+        controlsHtml = `
+          <div class="ssp-filter-scroll">
+            <button type="button" class="ssp-pill ${state.filterType === 'ALL' ? 'ssp-active' : ''}" data-act="filter" data-ftype="ALL">
+              📋 全部 (${allItems.length})
             </button>
-          `).join('')}
-          ${stores.length > 0 ? `<span class="ssp-filter-sep"></span>` : ''}
-          ${stores.map(s => `
-            <button type="button" class="ssp-pill ssp-store ${state.filterType === 'STORE' && state.filterValue === s ? 'ssp-active' : ''}"
-                    data-act="filter" data-ftype="STORE" data-fval="${esc(s)}">
-              🏪 ${esc(s)}
+            <button type="button" class="ssp-pill ${state.filterType === 'UNCHECKED' ? 'ssp-active' : ''}" data-act="filter" data-ftype="UNCHECKED">
+              🛒 待買 (${uncheckedTotal})
             </button>
-          `).join('')}
-        </div>
-      `;
-    }
+            <button type="button" class="ssp-pill ${state.filterType === 'CHECKED' ? 'ssp-active' : ''}" data-act="filter" data-ftype="CHECKED">
+              ✅ 已買 (${checkedTotal})
+            </button>
+            ${owners.length > 0 ? `<span class="ssp-filter-sep"></span>` : ''}
+            ${owners.map(o => `
+              <button type="button" class="ssp-pill ssp-owner ${state.filterType === 'OWNER' && state.filterValue === o ? 'ssp-active' : ''}"
+                      data-act="filter" data-ftype="OWNER" data-fval="${esc(o)}">
+                🏷️ ${esc(o)}
+              </button>
+            `).join('')}
+            ${stores.length > 0 ? `<span class="ssp-filter-sep"></span>` : ''}
+            ${stores.map(s => `
+              <button type="button" class="ssp-pill ssp-store ${state.filterType === 'STORE' && state.filterValue === s ? 'ssp-active' : ''}"
+                      data-act="filter" data-ftype="STORE" data-fval="${esc(s)}">
+                🏪 ${esc(s)}
+              </button>
+            `).join('')}
+          </div>
+        `;
+      }
 
-    // 內容區
-    let contentHtml = '';
-    if (allItems.length === 0) {
-      contentHtml = `
-        <div class="ssp-empty-box">
-          <div style="font-size:40px;margin-bottom:8px;">🛍️</div>
-          <div style="font-size:15px;font-weight:900;color:#1e293b;margin-bottom:4px;">尚未新增任何必買伴手禮或代購清單</div>
-          <div style="font-size:12px;font-weight:700;color:#64748b;margin-bottom:14px;">只要填寫「哪裡買」，就會自動與【行程】頁面連動提醒！</div>
-          ${vm.isEditor ? `<button type="button" class="ssp-btn-add" data-act="open-add" style="height:38px;padding:0 18px;font-size:13px;">＋ 新增第一樣必買商品</button>` : ''}
-        </div>
-      `;
-    } else if (filteredItems.length === 0) {
-      contentHtml = `
-        <div class="ssp-empty-box" style="padding:26px 16px;">
-          <div style="font-size:14px;font-weight:900;color:#475569;margin-bottom:10px;">此篩選條件下目前沒有商品</div>
-          <button type="button" class="ssp-btn-ghost" data-act="filter" data-ftype="ALL">顯示全部購物清單</button>
-        </div>
-      `;
-    } else if (state.viewMode === 'stores') {
-      contentHtml = renderStoreGroupedList(filteredItems);
-    } else {
-      contentHtml = `<div class="ssp-card-grid">${filteredItems.map(renderShoppingCard).join('')}</div>`;
-    }
+      // 內容區
+      let contentHtml = '';
+      if (allItems.length === 0) {
+        contentHtml = `
+          <div class="ssp-empty-box">
+            <div style="font-size:40px;margin-bottom:8px;">🛍️</div>
+            <div style="font-size:15px;font-weight:900;color:#1e293b;margin-bottom:4px;">尚未新增任何必買伴手禮或代購清單</div>
+            <div style="font-size:12px;font-weight:700;color:#64748b;margin-bottom:14px;">只要填寫「哪裡買」，就會自動與【行程】頁面連動提醒！</div>
+            ${vm.isEditor ? `<button type="button" class="ssp-btn-add" data-act="open-add" style="height:38px;padding:0 18px;font-size:13px;">＋ 新增第一樣必買商品</button>` : ''}
+          </div>
+        `;
+      } else if (filteredItems.length === 0) {
+        contentHtml = `
+          <div class="ssp-empty-box" style="padding:26px 16px;">
+            <div style="font-size:14px;font-weight:900;color:#475569;margin-bottom:10px;">此篩選條件下目前沒有商品</div>
+            <button type="button" class="ssp-btn-ghost" data-act="filter" data-ftype="ALL">顯示全部購物清單</button>
+          </div>
+        `;
+      } else if (state.viewMode === 'stores') {
+        contentHtml = renderStoreGroupedList(filteredItems);
+      } else {
+        contentHtml = `<div class="ssp-card-grid">${filteredItems.map(renderShoppingCard).join('')}</div>`;
+      }
 
-    const topActionsHtml = vm.isEditor
-      ? `
-        <div class="ssp-top-actions">
-          <button type="button" class="ssp-btn-ghost ${state.settingsOpen ? 'ssp-on' : ''}" data-act="toggle-settings" title="版面選項">⚙️</button>
-          <button type="button" class="ssp-btn-add" data-act="open-add">
-            <span>＋</span><span class="ssp-desktop-only">新增必買</span><span class="ssp-mobile-only">新增</span>
-          </button>
-        </div>
-      `
-      : '';
+      const topActionsHtml = vm.isEditor
+        ? `
+          <div class="ssp-top-actions">
+            <button type="button" class="ssp-btn-ghost ${state.settingsOpen ? 'ssp-on' : ''}" data-act="toggle-settings" title="版面選項">⚙️</button>
+            <button type="button" class="ssp-btn-add" data-act="open-add">
+              <span>＋</span><span class="ssp-desktop-only">新增必買</span><span class="ssp-mobile-only">新增</span>
+            </button>
+          </div>
+        `
+        : '';
 
-    const settingsPanelHtml = (vm.isEditor && state.settingsOpen)
-      ? `
-        <div class="ssp-settings-panel">
-          <span class="ssp-settings-note">預覽與親友分享連結一律僅呈現新版購物介面</span>
+      const settingsPanelHtml = (vm.isEditor && state.settingsOpen)
+        ? `
+          <div class="ssp-settings-panel">
+            <span class="ssp-settings-note">預覽與親友分享連結一律僅呈現新版購物介面</span>
+            <button type="button" class="ssp-raw-link" data-act="mode-raw">暫時檢視原始版面</button>
+          </div>
+        `
+        : '';
+
       setStageHtml(stage, `
         <div class="ssp-topbar">
           <div class="ssp-title-group">
@@ -2966,7 +2967,6 @@
     const appEl = document.getElementById('app');
     if (!appEl || state.itineraryObserver) return;
 
-    // 委派監聽行程頁上的「🛍️ 本站必買」按鈕點擊
     appEl.addEventListener('click', (e) => {
       const badge = e.target && e.target.closest ? e.target.closest('[data-act="open-haul"]') : null;
       if (!badge) return;
@@ -2975,7 +2975,6 @@
       openStoreHaulModal(badge.getAttribute('data-activity') || '');
     });
 
-    // 監聽行程 DOM 變動以在切換 Day 或打字輸入活動名稱時即時更新連動徽章
     state.itineraryObserver = new MutationObserver(() => {
       if (state.isMutatingBadges) return;
       if (state.vm && state.vm.appState === 'TRIP' && state.vm.currentView === '行程') {
@@ -3013,7 +3012,6 @@
       }
     });
 
-    // 使用 flush: 'post' 在瀏覽器繪製前同步完成替換，徹底消除分頁切換閃爍
     if (typeof vm.$watch === 'function') {
       vm.$watch(() => vm.appState, () => scheduleRender(true), { flush: 'post' });
       vm.$watch(() => vm.currentView, (view) => {
