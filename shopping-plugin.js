@@ -532,11 +532,6 @@
         box-shadow: 0 2px 8px rgba(16, 185, 129, 0.12);
       }
 
-      /* 頂部標題列 */
-      .ssp-topbar {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
       /* 頂部標題列（方案 A 緊湊整合：標題 ＋ 卡片/店家切換 ＋ 新增鈕） */
       .ssp-topbar {
         display: flex;
@@ -1847,6 +1842,7 @@
     if (!appEl) return null;
     const h2List = appEl.querySelectorAll('h2');
     for (const h2 of h2List) {
+      if (h2.closest('#ssp-inline-stage')) continue;
       if ((h2.textContent || '').includes('必買伴手禮')) {
         let cur = h2.parentElement;
         while (cur && cur !== appEl) {
@@ -1875,7 +1871,8 @@
   }
 
   function setStageHtml(stage, html) {
-    if (!stage || state.lastStageHtml === html) return;
+    if (!stage) return;
+    if (state.lastStageHtml === html && stage.childElementCount > 0) return;
     state.lastStageHtml = html;
     stage.innerHTML = html;
   }
@@ -1913,6 +1910,7 @@
   }
 
   function renderShoppingCard(item) {
+    if (!item) return '';
     const vm = state.vm;
     const imgs = Array.isArray(item.images) ? item.images : [];
     const qty = Math.max(1, Number(item.qty) || 1);
@@ -2080,7 +2078,7 @@
 
     const nativeViewEl = findNativeShoppingView();
     if (!nativeViewEl) {
-      if (retryCount < 10) {
+      if (retryCount < 25) {
         requestAnimationFrame(() => renderShoppingStageNow(retryCount + 1));
       }
       return;
@@ -2088,7 +2086,7 @@
     state.nativeViewEl = nativeViewEl;
     const stage = ensureInlineStage(nativeViewEl);
 
-    const allItems = Array.isArray(vm.tripData?.shoppingList) ? vm.tripData.shoppingList : [];
+    const allItems = Array.isArray(vm.tripData?.shoppingList) ? vm.tripData.shoppingList.filter(Boolean) : [];
     const effectiveProMode = vm.isEditor ? state.proMode : true;
 
     // 僅限編輯者手動切換暫看原始版面
@@ -2105,8 +2103,8 @@
       return;
     }
 
-    nativeViewEl.setAttribute('data-ssp-hidden', '1');
-
+    try {
+      const owners = getUniqueOwners();
     const owners = getUniqueOwners();
     const stores = getUniqueStores();
 
@@ -2126,7 +2124,6 @@
       ? filteredItems.filter(i => i.isChecked && !isItemSyncedToExpense(i))
       : [];
 
-    // 計算動態儀表板標題
     // 計算動態儀表板標題（方案 A 精緻緊湊條）
     let scopeLabel = '全體購物預估';
     let copyLabel = '購物清單';
@@ -2270,24 +2267,24 @@
       ? `
         <div class="ssp-settings-panel">
           <span class="ssp-settings-note">預覽與親友分享連結一律僅呈現新版購物介面</span>
-          <button type="button" class="ssp-raw-link" data-act="mode-raw">暫時檢視原始版面</button>
+      setStageHtml(stage, `
+        <div class="ssp-topbar">
+          <div class="ssp-title-group">
+            <h2 class="ssp-title">🛍️ 必買清單</h2>
+            ${viewToggleHtml}
+          </div>
+          ${topActionsHtml}
         </div>
-      `
-      : '';
-
-    setStageHtml(stage, `
-      <div class="ssp-topbar">
-        <div class="ssp-title-group">
-          <h2 class="ssp-title">🛍️ 必買清單</h2>
-          ${viewToggleHtml}
-        </div>
-        ${topActionsHtml}
-      </div>
-      ${settingsPanelHtml}
-      ${dashHtml}
-      ${controlsHtml}
-      ${contentHtml}
-    `);
+        ${settingsPanelHtml}
+        ${dashHtml}
+        ${controlsHtml}
+        ${contentHtml}
+      `);
+      nativeViewEl.setAttribute('data-ssp-hidden', '1');
+    } catch (err) {
+      console.error('[shopping-plugin] render error:', err);
+      nativeViewEl.removeAttribute('data-ssp-hidden');
+    }
   }
 
   function scheduleRender(immediate = false) {
@@ -3057,7 +3054,7 @@
       if (proxy) {
         clearInterval(timer);
         attachToVue(proxy);
-      } else if (attempts > 400) {
+      } else if (attempts > 600) {
         clearInterval(timer);
       }
     }, 30);
