@@ -402,6 +402,27 @@
     return GROUP_COLORS[(idx >= 0 ? idx : 0) % GROUP_COLORS.length];
   }
 
+  /**
+   * 安全讀取當日住宿與交通票券，避免部分舊行程缺少欄位時拋出 TypeError
+   */
+  function safeGetHotelsForDay(vm, dayNum) {
+    try {
+      if (vm && typeof vm.getHotelsForDay === 'function' && Array.isArray(vm.tripData?.accommodations)) {
+        return vm.getHotelsForDay(dayNum) || [];
+      }
+    } catch (e) {}
+    return [];
+  }
+
+  function safeGetTransportsForDay(vm, dayNum) {
+    try {
+      if (vm && typeof vm.getTransportsForDay === 'function' && Array.isArray(vm.tripData?.transports)) {
+        return vm.getTransportsForDay(dayNum) || [];
+      }
+    } catch (e) {}
+    return [];
+  }
+
   // ==========================================================================
   // 3. 獨立印前設定視窗樣式注入（#spdf-overlay-root 專屬命名空間）
   // ==========================================================================
@@ -1023,8 +1044,8 @@
       const highlightText = highlightSource.length > 0
         ? highlightSource.map(i => stripUrls(i.activity)).filter(Boolean).join(' ➔ ')
         : '自由探索 / 尚未排定';
-      const hotels = typeof vm.getHotelsForDay === 'function' ? vm.getHotelsForDay(idx + 1) : [];
-      const hotelNames = hotels.map(h => stripUrls(h.name)).filter(Boolean).join('、');
+      const hotels = safeGetHotelsForDay(vm, idx + 1);
+      const hotelNames = hotels.map(h => stripUrls(h && h.name)).filter(Boolean).join('、');
 
       return `
         <div class="toc-row">
@@ -1450,8 +1471,8 @@
       const dayColor = day.themeColor || themeColor;
       const items = Array.isArray(day.items) ? day.items : [];
       const transits = Array.isArray(day.transit) ? day.transit : [];
-      const hotels = typeof vm.getHotelsForDay === 'function' ? vm.getHotelsForDay(dIdx + 1) : [];
-      const dayTrans = typeof vm.getTransportsForDay === 'function' ? vm.getTransportsForDay(dIdx + 1) : [];
+      const hotels = safeGetHotelsForDay(vm, dIdx + 1);
+      const dayTrans = safeGetTransportsForDay(vm, dIdx + 1);
 
       const summaryPicked = items.filter(i => i && i.inSummary && i.activity);
       const summaryText = summaryPicked.map(i => stripUrls(i.activity)).filter(Boolean).join(' ➔ ');
@@ -1459,6 +1480,7 @@
       const spotsHtml = items.length === 0
         ? `<div class="empty-tip">當日尚未安排行程</div>`
         : items.map((item, iIdx) => {
+            if (!item) return '';
             const tStart = item.startTime || '--:--';
             const tEnd = (item.endTime && item.endTime !== item.startTime) ? item.endTime : '';
             const catIcon = (item.category && item.category !== '🔵') ? item.category : '📍';
@@ -1491,38 +1513,48 @@
             const multiImgsHtml = imgs.length > 1
               ? `
                 <div class="spot-photo-grid ${imgs.length === 2 ? 'cols-2' : 'cols-3'}">
-                  ${imgs.map((src, pi) => `<img src="${esc(src)}" class="spot-grid-img" style="${pi === 0 ? `object-position:${esc(item.focus || 'center')};` : ''}" alt="" />`).join('')}
+                  ${imgs.map(src => `<img src="${esc(src)}" class="spot-grid-img" alt="" />`).join('')}
                 </div>
               `
               : '';
 
-            // 兩站間的緊湊交通接軌列
+            // 兩站間的緊湊交通接軌列（方案 A：0 分鐘且無轉乘步驟時自動隱藏，僅保留緊湊間距）
             let transitHtml = '';
             if (iIdx < items.length - 1 && transits[iIdx]) {
               const tr = transits[iIdx];
+              const durMins = Math.max(0, parseInt(tr.duration, 10) || 0);
               const trMeta = getTransitMeta(tr.method, tr.customMethod);
-              const durText = formatDurationCN(tr.duration);
+              const durText = formatDurationCN(durMins);
               const validSteps = Array.isArray(tr.steps)
-                ? tr.steps.map(st => ({ icon: st.icon || '•', text: stripUrls(st.text) })).filter(st => st.text)
+                ? tr.steps
+                    .filter(Boolean)
+                    .map(st => ({ icon: st.icon || '•', text: stripUrls(st.text) }))
+                    .filter(st => st.text)
                 : [];
 
-              transitHtml = `
-                <div class="tr-connector avoid-break">
-                  <div class="tr-rail" style="background:${trMeta.color};"></div>
-                  <div class="tr-body">
-                    <div class="tr-pill" style="background:${trMeta.soft};border-color:${trMeta.border};color:${trMeta.color};">
-                      <span>${trMeta.icon}</span>
-                      <span>${esc(trMeta.label)}</span>
-                      ${durText ? `<span class="tr-dur tnum">${esc(durText)}</span>` : ''}
-                    </div>
-                    ${validSteps.length > 0 ? `
-                      <div class="tr-steps">
-                        ${validSteps.map(st => `<div class="tr-step-row"><span>${esc(st.icon)}</span><span>${esc(st.text)}</span></div>`).join('')}
+              if (durMins <= 0 && validSteps.length === 0) {
+                transitHtml = `<div class="tr-gap"></div>`;
+              } else {
+                transitHtml = `
+                  <div class="tr-connector avoid-break">
+                    <div class="tr-rail" style="background:${trMeta.color};"></div>
+                    <div class="tr-body">
+                      <div class="tr-pill" style="background:${trMeta.soft};border-color:${trMeta.border};color:${trMeta.color};">
+                        <span>${trMeta.icon}</span>
+                        <span>${esc(trMeta.label)}</span>
+                        ${durText ? `<span class="tr-dur tnum">${esc(durText)}</span>` : ''}
                       </div>
-                    ` : ''}
+                      ${validSteps.length > 0 ? `
+                        <div class="tr-steps">
+                          ${validSteps.map(st => `<div class="tr-step-row"><span>${esc(st.icon)}</span><span>${esc(st.text)}</span></div>`).join('')}
+                        </div>
+                      ` : ''}
+                    </div>
                   </div>
-                </div>
-              `;
+                `;
+              }
+            } else if (iIdx < items.length - 1) {
+              transitHtml = `<div class="tr-gap"></div>`;
             }
 
             return `
@@ -1729,11 +1761,15 @@
       return Math.max(0, Number(t.expenseSettings?.pax?.[type]) || 0);
     };
     const calcForeign = (exp) => {
-      if (typeof vm.calculateExpenseItemTotalForeign === 'function') return vm.calculateExpenseItemTotalForeign(exp);
-      return (exp.details || []).reduce((s, d) => s + (Number(d.price) || 0) * getMult(d.type), 0);
+      try {
+        if (typeof vm.calculateExpenseItemTotalForeign === 'function') return vm.calculateExpenseItemTotalForeign(exp);
+      } catch (e) {}
+      return (exp.details || []).filter(Boolean).reduce((s, d) => s + (Number(d.price) || 0) * getMult(d.type), 0);
     };
     const calcTWD = (exp) => {
-      if (typeof vm.calculateExpenseItemTotalTWD === 'function') return vm.calculateExpenseItemTotalTWD(exp);
+      try {
+        if (typeof vm.calculateExpenseItemTotalTWD === 'function') return vm.calculateExpenseItemTotalTWD(exp);
+      } catch (e) {}
       const r = exp.currency === 'TWD' ? 1 : (Number(exp.exchangeRate) || 1);
       return calcForeign(exp) * r;
     };
@@ -1754,7 +1790,7 @@
       const twd = calcTWD(exp);
       const foreign = calcForeign(exp);
       const curr = exp.currency || 'TWD';
-      const detailStr = (exp.details || []).map(d => {
+      const detailStr = (exp.details || []).filter(Boolean).map(d => {
         const lbl = typeof vm.getTypeLabel === 'function' ? vm.getTypeLabel(d.type) : (d.type || '單筆');
         return `${lbl} ${fmtCurrency(d.price || 0, curr)}×${getMult(d.type)}`;
       }).join('；');
@@ -2772,6 +2808,9 @@
       gap: 10px;
       padding: 3.5px 0 3.5px 34px;
     }
+    .tr-gap {
+      height: 7px;
+    }
     .tr-rail {
       width: 2.5px;
       border-radius: 999px;
@@ -3094,7 +3133,7 @@
         break-before: page;
       }
       .booklet-page.cover-page {
-        min-height: 274mm;
+        min-height: 262mm;
         page-break-after: always;
         break-after: page;
       }
@@ -3126,6 +3165,14 @@
   <div class="booklet-wrap">
     ${pagesHtml}
   </div>
+  <script>
+    (function () {
+      var pBtn = document.getElementById('spdf-do-print');
+      var cBtn = document.getElementById('spdf-do-close');
+      if (pBtn) pBtn.addEventListener('click', function () { window.print(); });
+      if (cBtn) cBtn.addEventListener('click', function () { window.close(); });
+    })();
+  <\/script>
 </body>
 </html>`;
   }
@@ -3149,22 +3196,54 @@
           finished = true;
           resolve();
         };
-        const timer = setTimeout(done, maxWaitMs);
-        const onOne = () => {
+        const onOneDone = () => {
           remain -= 1;
-          if (remain <= 0) {
-            clearTimeout(timer);
-            done();
-          }
+          if (remain <= 0) done();
         };
         pending.forEach(img => {
-          img.addEventListener('load', onOne, { once: true });
-          img.addEventListener('error', onOne, { once: true });
+          img.addEventListener('load', onOneDone, { once: true });
+          img.addEventListener('error', onOneDone, { once: true });
         });
+        setTimeout(done, maxWaitMs);
       } catch (e) {
         resolve();
       }
     });
+  }
+
+  function printViaHiddenIframe(docHtml) {
+    try {
+      const oldFrame = document.getElementById('spdf-print-iframe');
+      if (oldFrame) oldFrame.remove();
+      const iframe = document.createElement('iframe');
+      iframe.id = 'spdf-print-iframe';
+      iframe.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;';
+      document.body.appendChild(iframe);
+
+      const iWin = iframe.contentWindow;
+      const iDoc = iWin && iWin.document;
+      if (!iDoc) {
+        showToast('⚠️ 無法開啟列印視窗，請允許瀏覽器彈出視窗後再試！');
+        return;
+      }
+      iDoc.open();
+      iDoc.write(docHtml);
+      iDoc.close();
+
+      waitForImagesInDoc(iDoc, 2500).then(() => {
+        setTimeout(() => {
+          try {
+            iWin.focus();
+            iWin.print();
+          } catch (e) {
+            showToast('⚠️ 無法自動開啟列印視窗，請允許彈出視窗後再試！');
+          }
+        }, 250);
+      });
+    } catch (err) {
+      console.error('[pdf-plugin] iframe print error:', err);
+      showToast('⚠️ 列印初始化失敗，請重整頁面後再試！');
+    }
   }
 
   function generateMagazinePdf() {
@@ -3174,7 +3253,15 @@
       return;
     }
 
-    const docHtml = buildFullBookletDocument();
+    let docHtml = '';
+    try {
+      docHtml = buildFullBookletDocument();
+    } catch (err) {
+      console.error('[pdf-plugin] build booklet error:', err);
+      showToast('⚠️ 產生手冊時發生資料異常，請稍後再試！');
+      return;
+    }
+
     if (!docHtml) {
       showToast('⚠️ 勾選的章節目前沒有資料可以匯出喔！');
       return;
@@ -3182,55 +3269,31 @@
 
     closePdfModal();
 
-    const printWin = window.open('', '_blank');
-    if (printWin) {
-      printWin.document.open();
-      printWin.document.write(docHtml);
-      printWin.document.close();
+    let openedOk = false;
+    try {
+      const printWin = window.open('', '_blank');
+      if (printWin && printWin.document) {
+        printWin.document.open();
+        printWin.document.write(docHtml);
+        printWin.document.close();
+        openedOk = true;
 
-      const bindWinBtns = () => {
-        try {
-          const pBtn = printWin.document.getElementById('spdf-do-print');
-          const cBtn = printWin.document.getElementById('spdf-do-close');
-          if (pBtn) pBtn.onclick = () => printWin.print();
-          if (cBtn) cBtn.onclick = () => printWin.close();
-        } catch (e) {}
-      };
-      bindWinBtns();
+        waitForImagesInDoc(printWin.document, 2500).then(() => {
+          setTimeout(() => {
+            try {
+              printWin.focus();
+              printWin.print();
+            } catch (e) {}
+          }, 250);
+        });
+      }
+    } catch (err) {
+      console.warn('[pdf-plugin] popup print fallback to iframe:', err);
+      openedOk = false;
+    }
 
-      waitForImagesInDoc(printWin.document, 2500).then(() => {
-        bindWinBtns();
-        setTimeout(() => {
-          try {
-            printWin.focus();
-            printWin.print();
-          } catch (e) {}
-        }, 250);
-      });
-    } else {
-      // 瀏覽器封鎖新視窗時，改用隱形 iframe 直接呼叫原生 PDF 列印
-      const oldFrame = document.getElementById('spdf-print-iframe');
-      if (oldFrame) oldFrame.remove();
-      const iframe = document.createElement('iframe');
-      iframe.id = 'spdf-print-iframe';
-      iframe.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;';
-      document.body.appendChild(iframe);
-
-      const iDoc = iframe.contentWindow.document;
-      iDoc.open();
-      iDoc.write(docHtml);
-      iDoc.close();
-
-      waitForImagesInDoc(iDoc, 2500).then(() => {
-        setTimeout(() => {
-          try {
-            iframe.contentWindow.focus();
-            iframe.contentWindow.print();
-          } catch (e) {
-            showToast('⚠️ 無法自動開啟列印視窗，請允許彈出視窗後再試！');
-          }
-        }, 250);
-      });
+    if (!openedOk) {
+      printViaHiddenIframe(docHtml);
     }
   }
 
@@ -3267,21 +3330,27 @@
     // 捕獲階段攔截頂部「📄 離線 PDF」按鈕（零閃爍直接開啟新版設定視窗）
     document.addEventListener('click', (e) => {
       if (!state.vm || state.vm.appState !== 'TRIP') return;
-      const btn = e.target && e.target.closest
-        ? e.target.closest('#app button[title="產生飛航離線手冊並另存為 PDF"]')
+      const targetEl = e.target && e.target.nodeType === 1 ? e.target : e.target?.parentElement;
+      const btn = targetEl && targetEl.closest
+        ? targetEl.closest('#app button[title="產生飛航離線手冊並另存為 PDF"]')
         : null;
       if (!btn) return;
       e.preventDefault();
       e.stopPropagation();
+      e.stopImmediatePropagation();
       openPdfModal();
     }, true);
 
     // 同步攔截 vm.showPdfExportModal，確保從任何管道觸發皆由新版接手，並避免與 travel-plugin.js 衝突
     if (typeof vm.$watch === 'function') {
       vm.$watch(() => vm.showPdfExportModal, (val) => {
-        if (val) {
-          vm.showPdfExportModal = false;
-          openPdfModal();
+        try {
+          if (val) {
+            vm.showPdfExportModal = false;
+            openPdfModal();
+          }
+        } catch (err) {
+          console.error('[pdf-plugin] watch modal error:', err);
         }
       }, { flush: 'sync' });
 
