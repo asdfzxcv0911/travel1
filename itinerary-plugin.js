@@ -129,7 +129,8 @@
     bodyPrevOverflow: '',
     htmlPrevOverflow: '',
     nativeViewEl: null,
-    nativeHeaderEl: null
+    nativeHeaderEl: null,
+    autoJumpedTripKey: ''
   };
 
   let overlayRootEl = null;
@@ -288,6 +289,55 @@
       slides,
       userImgs
     };
+  }
+
+  /**
+   * 計算當下真實日期是否落在目前旅程天數內；若是回傳 0-based 索引，否則回傳 -1
+   */
+  function getTodayDayIndex() {
+    const td = state.vm?.tripData;
+    if (!td || !td.startDate || !Array.isArray(td.itinerary) || td.itinerary.length === 0) return -1;
+    const m = String(td.startDate).trim().match(/(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
+    if (!m) return -1;
+    const startMs = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime();
+    if (isNaN(startMs)) return -1;
+    const now = new Date();
+    const todayMs = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const diff = Math.round((todayMs - startMs) / 86400000);
+    if (diff >= 0 && diff < td.itinerary.length) return diff;
+    return -1;
+  }
+
+  /**
+   * 旅程進行中（Day 1 ~ Day N）：打開該趟行程時自動定位至今日 Day N
+   * （出發前與旅程結束後維持原本「📋 總行程」，且同一趟不干擾使用者手動切換他日）
+   */
+  function tryAutoSelectToday() {
+    const vm = state.vm;
+    if (!vm || vm.appState !== 'TRIP') {
+      state.autoJumpedTripKey = '';
+      return;
+    }
+    if (vm.isSetup) return;
+    const td = vm.tripData;
+    const daysLen = Array.isArray(td?.itinerary) ? td.itinerary.length : 0;
+    if (!td?.startDate || daysLen === 0) return;
+
+    const tripKey = `${vm.currentTripId || td.tripName || 'trip'}|${td.startDate}|${daysLen}`;
+    if (state.autoJumpedTripKey === tripKey) return;
+    state.autoJumpedTripKey = tripKey;
+
+    const todayIdx = getTodayDayIndex();
+    if (todayIdx >= 0) {
+      vm.activeDayTab = todayIdx;
+      setTimeout(() => {
+        const activePill = document.querySelector('#sip-hdr-days-scroll .sip-hdr-day-pill.sip-active');
+        if (activePill && typeof activePill.scrollIntoView === 'function') {
+          activePill.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+        }
+      }, 120);
+      showToast(`📍 旅程進行中，已自動定位至今天 Day ${todayIdx + 1}`);
+    }
   }
 
   // ==========================================================================
@@ -542,6 +592,11 @@
         color: #ffffff;
         box-shadow: 0 2px 6px rgba(15, 23, 42, 0.15);
       }
+      .sip-hdr-day-pill.sip-today:not(.sip-active) {
+        background: #ecfdf5;
+        border-color: #6ee7b7;
+        color: #047857;
+      }
 
       .sip-tnum { font-variant-numeric: tabular-nums; }
       .sip-no-scroll::-webkit-scrollbar { display: none; }
@@ -673,6 +728,17 @@
       }
       @media (min-width: 640px) {
         .sip-day-date { font-size: 15px; }
+      }
+      .sip-today-tag {
+        background: #ecfdf5;
+        color: #047857;
+        border: 1px solid #6ee7b7;
+        font-size: 10.5px;
+        font-weight: 900;
+        padding: 1px 7px;
+        border-radius: 999px;
+        white-space: nowrap;
+        flex-shrink: 0;
       }
       .sip-day-stat {
         font-size: 11px;
@@ -2161,20 +2227,24 @@
     // 主分頁列
     const tabs = Array.isArray(vm.visibleTabs) ? vm.visibleTabs : [];
     const tabsHtml = tabs.map(tab => `
-      <button type="button" class="sip-hdr-tab ${vm.currentView === tab ? 'sip-active' : ''}" data-act="hdr-tab" data-tab="${esc(tab)}">
-        ${esc(tab)}
-      </button>
+      <button type="button" class="sip-hdr-tab ${vm.currentView === tab ? 'sip-active' : ''}" data-act="hdr-tab" data-tab="${esc(tab)}">${esc(tab)}</button>
     `).join('');
 
-    // 總行程 / Day 1 / Day 2 切換列（僅於行程分頁顯示）
+    // 總行程 / Day 1 / Day 2 切換列（僅於行程分頁顯示，今日自動亮出「📍 Day N・今」）
+    const todayIdx = getTodayDayIndex();
     const dayBarHtml = vm.currentView === '行程'
       ? `
         <div class="sip-hdr-days-bar">
           <div id="sip-hdr-days-scroll" class="sip-hdr-days-inner sip-no-scroll">
             <button type="button" class="sip-hdr-day-pill ${vm.activeDayTab === 'overview' ? 'sip-active' : ''}" data-act="hdr-day" data-day="overview">📋 總行程</button>
-            ${(td.itinerary || []).map((_, idx) => `
-              <button type="button" class="sip-hdr-day-pill ${vm.activeDayTab === idx ? 'sip-active' : ''}" data-act="hdr-day" data-day="${idx}">Day ${idx + 1}</button>
-            `).join('')}
+            ${(td.itinerary || []).map((_, idx) => {
+              const isToday = idx === todayIdx;
+              return `
+                <button type="button" class="sip-hdr-day-pill ${vm.activeDayTab === idx ? 'sip-active' : ''} ${isToday ? 'sip-today' : ''}" data-act="hdr-day" data-day="${idx}">
+                  ${isToday ? `📍 Day ${idx + 1}・今` : `Day ${idx + 1}`}
+                </button>
+              `;
+            }).join('')}
           </div>
         </div>
       `
@@ -2302,6 +2372,7 @@
             <div class="sip-day-title-wrap">
               <span class="sip-day-badge" style="background:${esc(dayColor)};">Day ${dayIdx + 1}</span>
               <span class="sip-day-date sip-tnum">${esc(day.dateStr || '')}</span>
+              ${dayIdx === getTodayDayIndex() ? '<span class="sip-today-tag">📍 今日</span>' : ''}
             </div>
             ${rightControlsHtml}
           </div>
@@ -4068,7 +4139,14 @@
 
     // 使用 flush: 'post' 確保切分頁與切天數瞬間零閃爍
     if (typeof vm.$watch === 'function') {
-      vm.$watch(() => vm.appState, () => scheduleRender(true), { flush: 'post' });
+      vm.$watch(() => vm.appState, () => {
+        tryAutoSelectToday();
+        scheduleRender(true);
+      }, { flush: 'post' });
+      vm.$watch(() => vm.currentTripId, () => {
+        tryAutoSelectToday();
+        scheduleRender(true);
+      }, { flush: 'post' });
       vm.$watch(() => vm.currentView, (view) => {
         if (view !== '行程') {
           closeLightbox();
@@ -4096,7 +4174,10 @@
       vm.$watch(() => vm.tripData?.themeColor, () => scheduleRender(false), { flush: 'post' });
       vm.$watch(() => vm.tripData?.tripName, () => scheduleRender(false), { flush: 'post' });
       vm.$watch(() => vm.tripData?.destination, () => scheduleRender(false), { flush: 'post' });
-      vm.$watch(() => vm.tripData?.startDate, () => scheduleRender(false), { flush: 'post' });
+      vm.$watch(() => vm.tripData?.startDate, () => {
+        tryAutoSelectToday();
+        scheduleRender(false);
+      }, { flush: 'post' });
       vm.$watch(() => vm.tripData?.endDate, () => scheduleRender(false), { flush: 'post' });
       vm.$watch(() => vm.tripData?.modules, () => scheduleRender(false), { deep: true, flush: 'post' });
       vm.$watch(() => vm.visibleTabs, () => scheduleRender(false), { deep: true, flush: 'post' });
@@ -4112,7 +4193,7 @@
         }
       }, 600);
     }
-
+    tryAutoSelectToday();
     scheduleRender(true);
   }
 
