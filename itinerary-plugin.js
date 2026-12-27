@@ -156,6 +156,52 @@
     return prefix + Math.random().toString(36).slice(2, 11);
   }
 
+  /**
+   * 方案 A（日系粉彩手帳風）智慧調色引擎：
+   * 將每日專屬色自動調和為柔和漸層、8% 馬卡龍淡彩底紙、卡片微陰影與高對比文字色
+   */
+  function hexToRgb(hex) {
+    const clean = String(hex || '#0ea5e9').replace('#', '').trim();
+    const full = clean.length === 3 ? clean.split('').map(c => c + c).join('') : clean;
+    const num = parseInt(full, 16);
+    if (isNaN(num)) return { r: 14, g: 165, b: 233 };
+    return { r: (num >> 16) & 255, g: (num >> 8) & 255, b: num & 255 };
+  }
+
+  function hexRgba(hex, alpha) {
+    const { r, g, b } = hexToRgb(hex);
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  }
+
+  function mixRgb(rgb, target, ratio) {
+    const r = Math.round(rgb.r + (target.r - rgb.r) * ratio);
+    const g = Math.round(rgb.g + (target.g - rgb.g) * ratio);
+    const b = Math.round(rgb.b + (target.b - rgb.b) * ratio);
+    return `rgb(${r}, ${g}, ${b})`;
+  }
+
+  function buildDayPalette(hex) {
+    const rgb = hexToRgb(hex);
+    const lum = (0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b) / 255;
+    // 若使用者選到過亮的顏色（如淡黃），自動適度加深以維持白字與卡面文字的高對比可讀性
+    const dark = mixRgb(rgb, { r: 15, g: 23, b: 42 }, lum > 0.7 ? 0.42 : 0.24);
+    const mid = lum > 0.7 ? mixRgb(rgb, { r: 15, g: 23, b: 42 }, 0.22) : hex;
+    const light = lum > 0.7 ? hex : mixRgb(rgb, { r: 255, g: 255, b: 255 }, 0.16);
+    const textAccent = lum > 0.68 ? mixRgb(rgb, { r: 15, g: 23, b: 42 }, 0.34) : hex;
+    return {
+      base: hex,
+      textAccent,
+      grad: `linear-gradient(135deg, ${dark} 0%, ${mid} 58%, ${light} 100%)`,
+      washBg: hexRgba(hex, 0.08),
+      washBorder: hexRgba(hex, 0.24),
+      cardBorder: hexRgba(hex, 0.28),
+      cardShadow: `0 3px 12px ${hexRgba(hex, 0.09)}`,
+      pillBg: hexRgba(hex, 0.12),
+      pillBorder: hexRgba(hex, 0.3),
+      heroShadow: `0 6px 18px ${hexRgba(hex, 0.18)}`
+    };
+  }
+
   function getTransitMeta(method, customMethod) {
     const found = TRANSIT_MODES.find(m => m.key === method) || TRANSIT_MODES[1];
     const label = method === '自訂' ? ((customMethod || '').trim() || '自訂交通') : (method || '地鐵/捷運');
@@ -588,20 +634,27 @@
         cursor: pointer;
         white-space: nowrap;
         flex-shrink: 0;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
         box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
         transition: all 0.14s ease;
       }
-      .sip-hdr-day-pill:hover { background: #f1f5f9; }
+      .sip-hdr-day-pill:hover { filter: brightness(0.96); }
       .sip-hdr-day-pill.sip-active {
         background: var(--theme-color, #e91e63);
         border-color: var(--theme-color, #e91e63);
         color: #ffffff;
         box-shadow: 0 2px 6px rgba(15, 23, 42, 0.15);
       }
+      .sip-hdr-day-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 999px;
+        flex-shrink: 0;
+      }
       .sip-hdr-day-pill.sip-today:not(.sip-active) {
-        background: #ecfdf5;
-        border-color: #6ee7b7;
-        color: #047857;
+        box-shadow: 0 0 0 1.5px #10b981;
       }
 
       .sip-tnum { font-variant-numeric: tabular-nums; }
@@ -672,32 +725,45 @@
       }
       .sip-raw-link:hover { background: #e2e8f0; }
 
-      /* 每日容器（總行程模式下保持適中清爽間距，告別空洞） */
+      /* 每日容器（方案 A：日系淡粉彩手帳外框，換天一眼分明且護眼耐看） */
       .sip-days-stack {
         display: flex;
         flex-direction: column;
-        gap: 18px;
+        gap: 16px;
+      }
+      .sip-day-section {
+        border-radius: 22px;
+        padding: 9px;
+        border: 1px solid #e2e8f0;
+        transition: background 0.2s ease, border-color 0.2s ease;
+      }
+      @media (min-width: 640px) {
+        .sip-day-section { padding: 12px; border-radius: 24px; }
       }
 
-      /* 🗂️ 三合一緊湊日頭卡 */
+      /* 🗂️ 三合一緊湊漸層日頭卡（方案 A） */
       .sip-day-hero {
         position: relative;
-        background: #ffffff;
-        border: 1px solid #e2e8f0;
+        color: #ffffff;
+        border: none;
         border-radius: 18px;
         overflow: hidden;
-        box-shadow: 0 3px 12px rgba(15, 23, 42, 0.045);
-        margin-bottom: 8px;
+        margin-bottom: 9px;
       }
-      .sip-day-stripe {
+      .sip-day-glow {
         position: absolute;
-        left: 0;
-        top: 0;
-        bottom: 0;
-        width: 5px;
+        right: -24px;
+        top: -32px;
+        width: 96px;
+        height: 96px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.16);
+        pointer-events: none;
       }
       .sip-day-hero-inner {
-        padding: 10px 12px 10px 15px;
+        position: relative;
+        z-index: 2;
+        padding: 10px 13px;
         display: flex;
         flex-direction: column;
         gap: 7px;
@@ -715,19 +781,21 @@
         min-width: 0;
       }
       .sip-day-badge {
+        background: rgba(255, 255, 255, 0.22);
+        border: 1px solid rgba(255, 255, 255, 0.34);
         color: #ffffff;
-        font-size: 12px;
+        font-size: 11.5px;
         font-weight: 900;
         padding: 2px 8px;
         border-radius: 8px;
         white-space: nowrap;
         flex-shrink: 0;
-        box-shadow: 0 2px 6px rgba(0, 0, 0, 0.12);
       }
       .sip-day-date {
         font-size: 13.5px;
         font-weight: 900;
-        color: #1e293b;
+        color: #ffffff;
+        text-shadow: 0 1px 2px rgba(15, 23, 42, 0.16);
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
@@ -736,9 +804,9 @@
         .sip-day-date { font-size: 15px; }
       }
       .sip-today-tag {
-        background: #ecfdf5;
+        background: rgba(255, 255, 255, 0.94);
         color: #047857;
-        border: 1px solid #6ee7b7;
+        border: 1px solid rgba(255, 255, 255, 0.6);
         font-size: 10.5px;
         font-weight: 900;
         padding: 1px 7px;
@@ -747,9 +815,12 @@
         flex-shrink: 0;
       }
       .sip-day-stat {
-        font-size: 11px;
-        font-weight: 800;
-        color: #94a3b8;
+        font-size: 10.5px;
+        font-weight: 900;
+        color: #ffffff;
+        background: rgba(15, 23, 42, 0.18);
+        padding: 2px 8px;
+        border-radius: 999px;
         white-space: nowrap;
         flex-shrink: 0;
       }
@@ -763,8 +834,8 @@
         width: 26px;
         height: 26px;
         border-radius: 999px;
-        border: 1.5px solid #e2e8f0;
-        background: #f8fafc;
+        border: 1.5px solid rgba(255, 255, 255, 0.42);
+        background: rgba(255, 255, 255, 0.22);
         display: inline-flex;
         align-items: center;
         justify-content: center;
@@ -803,8 +874,18 @@
         color: #1d4ed8;
       }
       .sip-tiny-btn.sip-blue:hover { background: #dbeafe; }
+      .sip-day-hero .sip-tiny-btn,
+      .sip-day-hero .sip-tiny-btn.sip-blue {
+        border-color: rgba(255, 255, 255, 0.36);
+        background: rgba(255, 255, 255, 0.2);
+        color: #ffffff;
+      }
+      .sip-day-hero .sip-tiny-btn:hover,
+      .sip-day-hero .sip-tiny-btn.sip-blue:hover {
+        background: rgba(255, 255, 255, 0.32);
+      }
 
-      /* 住宿與票券精巧膠囊列 */
+      /* 住宿與票券精巧膠囊列（漸層日頭卡內採柔光毛玻璃感） */
       .sip-day-meta-strip {
         display: flex;
         align-items: center;
@@ -819,35 +900,27 @@
         gap: 4px;
         padding: 3px 8px;
         border-radius: 8px;
-        border: 1px solid;
+        border: 1px solid rgba(255, 255, 255, 0.28);
+        background: rgba(255, 255, 255, 0.18);
+        color: #ffffff;
         font-size: 11px;
         font-weight: 800;
         cursor: pointer;
         max-width: 230px;
-        transition: filter 0.14s ease;
+        transition: background 0.14s ease;
       }
-      .sip-meta-chip:hover { filter: brightness(0.95); }
+      .sip-meta-chip:hover { background: rgba(255, 255, 255, 0.28); }
       .sip-meta-chip span:last-child {
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
-      }
-      .sip-meta-hotel {
-        background: #eef2ff;
-        border-color: #c7d2fe;
-        color: #3730a3;
-      }
-      .sip-meta-trans {
-        background: #f0fdfa;
-        border-color: #99f6e4;
-        color: #115e59;
       }
 
       /* 本日行程單行折疊摘要 */
       .sip-summary-btn {
         width: 100%;
         border: none;
-        border-top: 1px solid #f1f5f9;
+        border-top: 1px solid rgba(255, 255, 255, 0.22);
         background: transparent;
         padding: 6px 0 0;
         text-align: left;
@@ -860,14 +933,17 @@
       .sip-summary-left {
         display: flex;
         align-items: flex-start;
-        gap: 5px;
+        gap: 6px;
         min-width: 0;
         flex: 1;
       }
       .sip-summary-tag {
-        font-size: 11px;
+        font-size: 10px;
         font-weight: 900;
-        color: #0284c7;
+        background: rgba(255, 255, 255, 0.22);
+        color: #ffffff;
+        padding: 1px 6px;
+        border-radius: 5px;
         white-space: nowrap;
         flex-shrink: 0;
         margin-top: 1px;
@@ -875,7 +951,7 @@
       .sip-summary-text {
         font-size: 11.5px;
         font-weight: 700;
-        color: #475569;
+        color: rgba(255, 255, 255, 0.95);
         line-height: 1.45;
       }
       .sip-summary-text.sip-one-line {
@@ -885,34 +961,41 @@
       }
       .sip-summary-arrow {
         font-size: 10px;
-        color: #94a3b8;
+        color: rgba(255, 255, 255, 0.82);
         flex-shrink: 0;
         margin-top: 2px;
         transition: transform 0.2s ease;
       }
       .sip-summary-arrow.sip-rot { transform: rotate(180deg); }
 
-      /* 📍 精實景點卡片 */
+      /* 📍 精實景點卡片（方案 A：純淨白卡面 ＋ 左側當日柔彩飾條 ＋ 淡彩陰影） */
       .sip-spot-card {
+        position: relative;
+        overflow: hidden;
         background: #ffffff;
         border: 1px solid #e2e8f0;
         border-radius: 18px;
-        padding: 10px;
+        padding: 10px 10px 10px 13px;
         display: flex;
         align-items: stretch;
         gap: 10px;
         box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
         transition: border-color 0.16s ease, box-shadow 0.16s ease;
       }
-      @media (min-width: 640px) {
-        .sip-spot-card { padding: 12px 14px; gap: 13px; }
+      .sip-spot-bar {
+        position: absolute;
+        left: 0;
+        top: 10px;
+        bottom: 10px;
+        width: 3.5px;
+        border-radius: 0 999px 999px 0;
+        pointer-events: none;
       }
-      .sip-spot-card.sip-editable {
-        border-color: #bae6fd;
+      @media (min-width: 640px) {
+        .sip-spot-card { padding: 12px 14px 12px 17px; gap: 13px; }
       }
       .sip-spot-card.sip-editable:hover {
-        border-color: #38bdf8;
-        box-shadow: 0 5px 16px rgba(14, 165, 233, 0.1);
+        filter: brightness(0.995);
       }
 
       /* 左側正方形縮圖 ＋ 內嵌序號角標（節省左側大留白） */
@@ -2310,24 +2393,34 @@
       cdHtml = `<span class="sip-hdr-cd ${cdTone} sip-tnum">${esc(compactCd)}</span>`;
     }
 
-    // 主分頁列
-    const tabs = Array.isArray(vm.visibleTabs) ? vm.visibleTabs : [];
+    // 主分頁列（行程 / 航班 / 交通 / 住宿 / 行李 / 購物 / 花費 / 會話）
+    const tabs = Array.isArray(vm.visibleTabs) && vm.visibleTabs.length > 0
+      ? vm.visibleTabs
+      : ['行程', '航班', '交通', '住宿', '行李', '購物', '會話'];
     const tabsHtml = tabs.map(tab => `
       <button type="button" class="sip-hdr-tab ${vm.currentView === tab ? 'sip-active' : ''}" data-act="hdr-tab" data-tab="${esc(tab)}">${esc(tab)}</button>
     `).join('');
 
-    // 總行程 / Day 1 / Day 2 切換列（僅於行程分頁顯示，今日自動亮出「📍 Day N・今」）
+    // 總行程 / Day 1 / Day 2 切換列（僅於行程分頁顯示，同步每日專屬色點與「📍 Day N・今」）
     const todayIdx = getTodayDayIndex();
     const dayBarHtml = vm.currentView === '行程'
       ? `
         <div class="sip-hdr-days-bar">
           <div id="sip-hdr-days-scroll" class="sip-hdr-days-inner sip-no-scroll">
-            <button type="button" class="sip-hdr-day-pill ${vm.activeDayTab === 'overview' ? 'sip-active' : ''}" data-act="hdr-day" data-day="overview">📋 總行程</button>
-            ${(td.itinerary || []).map((_, idx) => {
+            <button type="button" class="sip-hdr-day-pill ${vm.activeDayTab === 'overview' ? 'sip-active' : ''}" data-act="hdr-day" data-day="overview"
+                    style="${vm.activeDayTab === 'overview' ? 'background:#0f172a;border-color:#0f172a;color:#ffffff;' : ''}">📋 總行程</button>
+            ${(td.itinerary || []).map((dy, idx) => {
               const isToday = idx === todayIdx;
+              const isActive = vm.activeDayTab === idx;
+              const dHex = dy?.themeColor || td.themeColor || '#0ea5e9';
+              const dPal = buildDayPalette(dHex);
+              const pillStyle = isActive
+                ? `background:${esc(dPal.textAccent)};border-color:${esc(dPal.textAccent)};color:#ffffff;box-shadow:0 2px 8px ${hexRgba(dHex, 0.32)};`
+                : `background:${dPal.pillBg};border-color:${dPal.pillBorder};color:${esc(dPal.textAccent)};`;
               return `
-                <button type="button" class="sip-hdr-day-pill ${vm.activeDayTab === idx ? 'sip-active' : ''} ${isToday ? 'sip-today' : ''}" data-act="hdr-day" data-day="${idx}">
-                  ${isToday ? `📍 Day ${idx + 1}・今` : `Day ${idx + 1}`}
+                <button type="button" class="sip-hdr-day-pill ${isActive ? 'sip-active' : ''} ${isToday ? 'sip-today' : ''}" data-act="hdr-day" data-day="${idx}" style="${pillStyle}">
+                  <span class="sip-hdr-day-dot" style="background:${isActive ? '#ffffff' : esc(dPal.textAccent)};"></span>
+                  <span>${isToday ? `📍 Day ${idx + 1}・今` : `Day ${idx + 1}`}</span>
                 </button>
               `;
             }).join('')}
@@ -2376,6 +2469,7 @@
   function renderDayBlock(day, dayIdx, isSingleDayEdit, showSettingsBtn) {
     const vm = state.vm;
     const dayColor = day.themeColor || vm.tripData?.themeColor || '#0ea5e9';
+    const pal = buildDayPalette(dayColor);
     const items = Array.isArray(day.items) ? day.items : [];
     const transits = Array.isArray(day.transit) ? day.transit : [];
     const backups = Array.isArray(day.backups) ? day.backups : [];
@@ -2451,12 +2545,12 @@
       : '';
 
     const heroHtml = `
-      <div class="sip-day-hero" data-day-hero="${dayIdx}">
-        <div class="sip-day-stripe" style="background:${esc(dayColor)};"></div>
+      <div class="sip-day-hero" data-day-hero="${dayIdx}" style="background:${pal.grad};box-shadow:${pal.heroShadow};">
+        <div class="sip-day-glow"></div>
         <div class="sip-day-hero-inner">
           <div class="sip-day-row1">
             <div class="sip-day-title-wrap">
-              <span class="sip-day-badge" style="background:${esc(dayColor)};">Day ${dayIdx + 1}</span>
+              <span class="sip-day-badge">DAY ${dayIdx + 1}</span>
               <span class="sip-day-date sip-tnum">${esc(day.dateStr || '')}</span>
               ${dayIdx === getTodayDayIndex() ? '<span class="sip-today-tag">📍 今日</span>' : ''}
             </div>
@@ -2491,7 +2585,7 @@
               <img src="${esc(gallery.cover.url)}" style="object-position:${esc(item.focus || 'center')};"
                    onerror="this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.style.display='flex';" alt="" />
               <div class="sip-thumb-art" style="display:none;background:${artBg};">${catDisplay}</div>
-              <span class="sip-seq-badge" style="background:${esc(dayColor)};">${idx + 1}</span>
+              <span class="sip-seq-badge" style="background:${esc(pal.textAccent)};">${idx + 1}</span>
               ${gallery.slides.length > 1 ? `<span class="sip-photo-more">📷 ${gallery.slides.length}</span>` : ''}
             </div>
           `;
@@ -2499,7 +2593,7 @@
           thumbHtml = `
             <div class="sip-thumb ${isSingleDayEdit ? 'sip-clickable' : ''}" ${isSingleDayEdit ? `data-act="open-spot-edit" data-day="${dayIdx}" data-idx="${idx}"` : ''}>
               <div class="sip-thumb-art" style="background:${artBg};">${catDisplay}</div>
-              <span class="sip-seq-badge" style="background:${esc(dayColor)};">${idx + 1}</span>
+              <span class="sip-seq-badge" style="background:${esc(pal.textAccent)};">${idx + 1}</span>
             </div>
           `;
         }
@@ -2611,14 +2705,15 @@
 
         return `
           <div>
-            <div class="sip-spot-card ${isSingleDayEdit ? 'sip-editable' : ''}">
+            <div class="sip-spot-card ${isSingleDayEdit ? 'sip-editable' : ''}" style="border-color:${pal.cardBorder};box-shadow:${pal.cardShadow};">
+              <div class="sip-spot-bar" style="background:${esc(pal.textAccent)};"></div>
               ${thumbHtml}
               <div class="sip-spot-main">
                 <div class="sip-spot-top">
                   <div class="sip-time-group">
                     <span style="font-size:12px;line-height:1;">${catDisplay}</span>
-                    <span class="sip-time-text sip-tnum" style="color:${esc(dayColor)};">${esc(timeRange)}</span>
-                    ${stayMins > 0 ? `<span class="sip-stay-chip sip-tnum">${esc(formatDur(stayMins))}</span>` : ''}
+                    <span class="sip-time-text sip-tnum" style="color:${esc(pal.textAccent)};">${esc(timeRange)}</span>
+                    ${stayMins > 0 ? `<span class="sip-stay-chip sip-tnum" style="background:${pal.pillBg};color:${esc(pal.textAccent)};">${esc(formatDur(stayMins))}</span>` : ''}
                   </div>
                   ${spotRightHtml}
                 </div>
@@ -2697,7 +2792,7 @@
     }
 
     return `
-      <div class="sip-day-section">
+      <div class="sip-day-section" data-day-section="${dayIdx}" style="background:${pal.washBg};border-color:${pal.washBorder};">
         ${heroHtml}
         <div>${itemsHtml}</div>
         ${addSpotHtml}
@@ -3917,13 +4012,20 @@
     const dayIdx = Number(inp.getAttribute('data-day-color'));
     const day = state.vm?.tripData?.itinerary?.[dayIdx];
     if (!day) return;
-    // 即時預覽日頭條與徽章顏色，不中斷系統選色盤拖曳
+    // 即時預覽日頭卡漸層、當日淡粉彩底紙與卡片左側飾條，不中斷系統選色盤拖曳
+    const pal = buildDayPalette(inp.value);
+    const section = document.querySelector(`[data-day-section="${dayIdx}"]`);
+    if (section) {
+      section.style.background = pal.washBg;
+      section.style.borderColor = pal.washBorder;
+      section.querySelectorAll('.sip-spot-bar').forEach(el => { el.style.background = pal.textAccent; });
+      section.querySelectorAll('.sip-seq-badge').forEach(el => { el.style.background = pal.textAccent; });
+      section.querySelectorAll('.sip-time-text').forEach(el => { el.style.color = pal.textAccent; });
+    }
     const hero = document.querySelector(`[data-day-hero="${dayIdx}"]`);
     if (hero) {
-      const stripe = hero.querySelector('.sip-day-stripe');
-      const badge = hero.querySelector('.sip-day-badge');
-      if (stripe) stripe.style.background = inp.value;
-      if (badge) badge.style.background = inp.value;
+      hero.style.background = pal.grad;
+      hero.style.boxShadow = pal.heroShadow;
     }
   }
 
