@@ -250,15 +250,99 @@
     return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(q)}`;
   }
 
-  function buildMapsDirUrl(fromItem, toItem, method, destination) {
-    const destPrefix = String(destination || '').trim();
-    const cleanName = (item) => {
-      const act = String(item?.activity || '').trim();
-      if (!act) return destPrefix;
-      return destPrefix && !act.includes(destPrefix) ? `${destPrefix} ${act}` : act;
+  /**
+   * 智慧解析單一站點的自動導航目標：
+   * 1. 若站點已貼 Google Maps 網址，優先擷取 @lat,lng 經緯度座標或 /place/ 精準地名
+   * 2. 否則自動濾除景點名稱中的括號備註，避免多城市前綴干擾 Google Maps 定位
+   */
+  function extractAutoNavPoint(item, fallbackDest) {
+    const mapUrl = item?.map && item.map !== false ? String(item.map).trim() : '';
+    if (mapUrl) {
+      const coord = mapUrl.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/) ||
+        mapUrl.match(/[?&](?:q|query|ll)=(-?\d+\.\d+),(-?\d+\.\d+)/);
+      if (coord) {
+        const lat = Number(coord[1]);
+        const lng = Number(coord[2]);
+        if (!isNaN(lat) && !isNaN(lng)) {
+          return {
+            query: `${coord[1]},${coord[2]}`,
+            display: `地圖座標 (${lat.toFixed(4)}, ${lng.toFixed(4)})`,
+            shortDisplay: `${item?.activity ? String(item.activity).replace(/[（(【\[][^）)\]】]*[）)\]】]/g, '').trim() : '座標'} (地圖座標)`
+          };
+        }
+      }
+      const placeM = mapUrl.match(/\/place\/([^\/@?]+)/);
+      if (placeM && placeM[1]) {
+        try {
+          const decoded = decodeURIComponent(placeM[1].replace(/\+/g, ' ')).trim();
+          if (decoded) {
+            return {
+              query: decoded,
+              display: `地圖地名：${decoded}`,
+              shortDisplay: decoded
+            };
+          }
+        } catch (e) {}
+      }
+      const queryM = mapUrl.match(/[?&](?:q|query)=([^&]+)/);
+      if (queryM && queryM[1]) {
+        try {
+          const decoded = decodeURIComponent(queryM[1].replace(/\+/g, ' ')).trim();
+          if (decoded && !/^https?:\/\//i.test(decoded)) {
+            return {
+              query: decoded,
+              display: `地圖地名：${decoded}`,
+              shortDisplay: decoded
+            };
+          }
+        } catch (e) {}
+      }
+    }
+
+    const rawAct = String(item?.activity || '').trim();
+    const cleaned = rawAct
+      .replace(/[（(【\[][^）)\]】]*[）)\]】]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const finalName = cleaned || rawAct || String(fallbackDest || '').trim();
+    return {
+      query: finalName,
+      display: finalName ? `自動抓站名：${finalName}` : '自動抓站名',
+      shortDisplay: finalName || '未命名站點'
     };
-    const meta = getTransitMeta(method);
-    return `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(cleanName(fromItem))}&destination=${encodeURIComponent(cleanName(toItem))}&travelmode=${encodeURIComponent(meta.mapsMode)}`;
+  }
+
+  /**
+   * 組合交通區段的 Google Maps 路線導航資訊（支援自訂起訖點覆寫，留空則自動智慧抓取）
+   */
+  function resolveTransitNavInfo(fromItem, toItem, transit, destination) {
+    const autoFrom = extractAutoNavPoint(fromItem, destination);
+    const autoTo = extractAutoNavPoint(toItem, destination);
+    const customO = String(transit?.customOrigin || '').trim();
+    const customD = String(transit?.customDestination || '').trim();
+    const originQuery = customO || autoFrom.query;
+    const destQuery = customD || autoTo.query;
+    const meta = getTransitMeta(transit?.method, transit?.customMethod);
+    const url = `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(originQuery)}&destination=${encodeURIComponent(destQuery)}&travelmode=${encodeURIComponent(meta.mapsMode)}`;
+    return {
+      url,
+      originQuery,
+      destQuery,
+      originDisplay: customO || autoFrom.shortDisplay,
+      destDisplay: customD || autoTo.shortDisplay,
+      hasCustom: Boolean(customO || customD),
+      autoFrom,
+      autoTo
+    };
+  }
+
+  function buildMapsDirUrl(fromItem, toItem, method, destination, transit) {
+    return resolveTransitNavInfo(
+      fromItem,
+      toItem,
+      transit || { method },
+      destination
+    ).url;
   }
 
   function textContainsKeyword(haystackRaw, kwRaw) {
@@ -370,46 +454,47 @@
     const daysLen = Array.isArray(td?.itinerary) ? td.itinerary.length : 0;
     if (!td?.startDate || daysLen === 0) return;
 
-    const tripKey = `${vm.currentTripId || td.tripName || 'trip'}|${td.startDate}|${daysLen}`;
+    const tripKey = `${vm.currentTripId || '__trip__'}|${td.startDate}|${daysLen}`;
     if (state.autoJumpedTripKey === tripKey) return;
     state.autoJumpedTripKey = tripKey;
 
     const todayIdx = getTodayDayIndex();
-    if (todayIdx >= 0) {
+    if (todayIdx >= 0 && vm.currentView === '行程' && vm.activeDayTab === 'overview') {
       vm.activeDayTab = todayIdx;
-      setTimeout(() => {
-        const activePill = document.querySelector('#sip-hdr-days-scroll .sip-hdr-day-pill.sip-active');
-        if (activePill && typeof activePill.scrollIntoView === 'function') {
-          activePill.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+      requestAnimationFrame(() => {
+        const activeBtn = document.querySelector('#sip-hdr-days-scroll .sip-hdr-day-pill.sip-active');
+        if (activeBtn && typeof activeBtn.scrollIntoView === 'function') {
+          activeBtn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
         }
-      }, 120);
-      showToast(`📍 旅程進行中，已自動定位至今天 Day ${todayIdx + 1}`);
+      });
     }
   }
 
   // ==========================================================================
-  // 3. 獨立樣式注入（#sip-inline-stage 與 #sip-overlay-root 專屬命名空間）
+  // 3. 獨立樣式注入（#sip-compact-header / #sip-inline-stage / #sip-overlay-root）
   // ==========================================================================
   function injectStyles() {
     if (document.getElementById('sip-plugin-styles')) return;
     const style = document.createElement('style');
     style.id = 'sip-plugin-styles';
     style.textContent = `
+      /* 隱藏原生行程與原生 Header 區塊（保留 Vue DOM 供編輯者隨時切回） */
       [data-sip-hidden="1"] {
         display: none !important;
       }
 
-      /* 確保主程式全域確認／提示視窗永遠置於所有外掛彈窗最上層，絕不被編輯視窗蓋住 */
-      #app > .fixed[class*="z-[500]"] {
+      /* 確保主程式的刪除確認／提示視窗永遠浮在所有外掛編輯視窗之上 */
+      #app .fixed.inset-0[class*="z-[500]"],
+      #app .fixed.inset-0[class*="z-[999]"] {
         z-index: 880 !important;
       }
 
-      /* 方案 A：收緊主內容區頂部留白（僅於 TRIP 行程頁生效，不影響大廳） */
-      body.sip-compact-trip #app .max-w-5xl.pb-12 {
+      /* 緊湊模式下縮減上方主內容頂距，手機第一屏多看 1~2 站 */
+      body.sip-compact-trip .max-w-5xl.pb-12 {
         padding-top: 8px !important;
       }
       @media (min-width: 768px) {
-        body.sip-compact-trip #app .max-w-5xl.pb-12 {
+        body.sip-compact-trip .max-w-5xl.pb-12 {
           padding-top: 12px !important;
         }
       }
@@ -422,13 +507,10 @@
         -webkit-tap-highlight-color: transparent;
       }
 
-      /* ====================================================================
-       * 📐 上半部「方案 A」緊湊 Header（幾大幾小與緊急移至第 1 列右側）
-       * ==================================================================== */
+      /* 方案 A：緊湊型上半部 Header */
       #sip-compact-header {
-        position: relative;
-        z-index: 10;
         width: 100%;
+        background: #ffffff;
       }
       .sip-hdr-wrap {
         max-width: 64rem;
@@ -436,17 +518,16 @@
         padding: 7px 12px 0;
       }
       @media (min-width: 640px) {
-        .sip-hdr-wrap { padding: 9px 24px 0; }
+        .sip-hdr-wrap { padding: 8px 24px 0; }
       }
       @media (min-width: 1024px) {
-        .sip-hdr-wrap { padding: 10px 32px 0; }
+        .sip-hdr-wrap { padding: 9px 32px 0; }
       }
       .sip-hdr-row1 {
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 6px;
-        flex-wrap: nowrap;
       }
       .sip-hdr-left {
         display: flex;
@@ -463,33 +544,23 @@
         text-overflow: ellipsis;
         white-space: nowrap;
       }
-      @media (min-width: 640px) {
-        .sip-hdr-dest { font-size: 13.5px; }
-      }
       .sip-hdr-weather {
+        flex-shrink: 0;
         display: inline-flex;
         align-items: center;
         gap: 3px;
         background: #f0f9ff;
-        color: #0369a1;
         border: 1px solid #bae6fd;
+        color: #0369a1;
         border-radius: 999px;
-        padding: 2px 8px;
+        padding: 1.5px 7px;
         font-size: 11px;
         font-weight: 900;
         cursor: pointer;
         white-space: nowrap;
-        flex-shrink: 0;
-        box-shadow: 0 1px 3px rgba(2, 132, 199, 0.08);
-        transition: background 0.14s ease;
       }
       .sip-hdr-weather:hover { background: #e0f2fe; }
-      .sip-hdr-weather.sip-loading {
-        background: #f8fafc;
-        color: #94a3b8;
-        border-color: #e2e8f0;
-        cursor: default;
-      }
+      .sip-hdr-weather.sip-loading { cursor: default; opacity: 0.78; }
       .sip-hdr-right {
         display: flex;
         align-items: center;
@@ -500,17 +571,16 @@
         display: inline-flex;
         align-items: center;
         gap: 3px;
-        padding: 2px 8px;
         border-radius: 999px;
-        border: 1px solid;
+        padding: 2px 8px;
         font-size: 11px;
         font-weight: 900;
+        border: 1px solid;
         cursor: pointer;
         white-space: nowrap;
-        box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
         transition: filter 0.14s ease;
       }
-      .sip-hdr-chip:hover { filter: brightness(0.95); }
+      .sip-hdr-chip:hover { filter: brightness(0.96); }
       .sip-hdr-comp {
         background: #fdf2f8;
         border-color: #fbcfe8;
@@ -525,29 +595,27 @@
       @media (min-width: 640px) {
         .sip-hdr-desk { display: inline; }
       }
-
       .sip-hdr-title {
         margin: 3px 0 0;
         font-size: 19px;
         font-weight: 900;
         color: #0f172a;
-        line-height: 1.2;
-        letter-spacing: -0.2px;
+        line-height: 1.25;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
       }
       @media (min-width: 768px) {
-        .sip-hdr-title { font-size: 26px; margin-top: 4px; }
+        .sip-hdr-title { font-size: 23px; }
       }
       .sip-hdr-sub {
         display: flex;
-        align-items: center;
         flex-wrap: wrap;
+        align-items: center;
         gap: 6px;
-        margin-top: 3px;
+        margin-top: 2px;
         font-size: 11.5px;
-        font-weight: 700;
+        font-weight: 800;
         color: #64748b;
       }
       @media (min-width: 768px) {
@@ -1420,14 +1488,15 @@
         color: #047857;
       }
 
-      /* 俐落細軌交通接軌列（精準 34px 高度，不空洞） */
+      /* 方案 2：對齊文字欄左側之精準時間軸交通接軌列 */
       .sip-transit-row {
         position: relative;
-        height: 34px;
+        height: 36px;
         display: flex;
         align-items: center;
         justify-content: space-between;
-        padding-left: 34px;
+        gap: 6px;
+        padding-left: 92px;
         padding-right: 4px;
       }
       /* 唯讀模式 0 分鐘且無步驟時的緊湊間距 */
@@ -1435,23 +1504,47 @@
         height: 8px;
       }
       @media (min-width: 640px) {
-        .sip-transit-row { padding-left: 40px; }
+        .sip-transit-row { padding-left: 111px; }
       }
       .sip-transit-rail {
         position: absolute;
-        left: 43px;
+        left: 47px;
         top: 0;
         bottom: 0;
         border-left: 2px dashed;
         pointer-events: none;
       }
+      .sip-transit-node {
+        position: absolute;
+        left: 43px;
+        top: 50%;
+        transform: translateY(-50%);
+        width: 10px;
+        height: 10px;
+        border-radius: 999px;
+        border: 2px solid #ffffff;
+        box-shadow: 0 1px 3px rgba(15, 23, 42, 0.14);
+        pointer-events: none;
+        z-index: 2;
+      }
+      .sip-transit-branch {
+        position: absolute;
+        left: 53px;
+        width: 39px;
+        top: 50%;
+        transform: translateY(-50%);
+        border-top: 1.5px dashed;
+        pointer-events: none;
+      }
       @media (min-width: 640px) {
-        .sip-transit-rail { left: 53px; }
+        .sip-transit-rail { left: 57px; }
+        .sip-transit-node { left: 53px; }
+        .sip-transit-branch { left: 63px; width: 48px; }
       }
       .sip-transit-pill {
         position: relative;
         z-index: 2;
-        margin-left: 16px;
+        margin-left: 0;
         display: inline-flex;
         align-items: center;
         gap: 5px;
@@ -1462,6 +1555,8 @@
         font-weight: 900;
         cursor: pointer;
         white-space: nowrap;
+        max-width: 100%;
+        min-width: 0;
         box-shadow: 0 2px 6px rgba(15, 23, 42, 0.05);
         transition: transform 0.14s ease, box-shadow 0.14s ease;
       }
@@ -1472,9 +1567,11 @@
         color: #64748b !important;
         box-shadow: none !important;
       }
-      .sip-transit-pill:hover {
-        transform: translateY(-1px) scale(1.02);
-        box-shadow: 0 4px 10px rgba(15, 23, 42, 0.1);
+      @media (hover: hover) {
+        .sip-transit-pill:hover {
+          transform: translateY(-1px) scale(1.02);
+          box-shadow: 0 4px 10px rgba(15, 23, 42, 0.1);
+        }
       }
       .sip-transit-dur {
         background: rgba(255, 255, 255, 0.92);
@@ -1488,12 +1585,92 @@
         color: #94a3b8;
         font-size: 11px;
         font-weight: 800;
-        padding: 3px 8px;
+        padding: 3px 7px;
         border-radius: 999px;
         cursor: pointer;
         white-space: nowrap;
+        flex-shrink: 0;
       }
       .sip-insert-btn:hover { background: #e0f2fe; color: #0369a1; }
+
+      /* 方案 A：Google Maps 導航起訖點微調卡片 */
+      .sip-nav-card {
+        border: 1.5px solid #bfdbfe;
+        background: #ffffff;
+        border-radius: 16px;
+        padding: 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 9px;
+      }
+      .sip-nav-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .sip-nav-lbl-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        margin-bottom: 4px;
+      }
+      .sip-nav-lbl-row label {
+        margin-bottom: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .sip-nav-clear-btn {
+        border: none;
+        background: transparent;
+        color: #e11d48;
+        font-size: 10.5px;
+        font-weight: 900;
+        cursor: pointer;
+        padding: 0;
+        white-space: nowrap;
+        flex-shrink: 0;
+      }
+      .sip-nav-test-btn {
+        border: none;
+        background: #2563eb;
+        color: #ffffff;
+        border-radius: 9px;
+        padding: 4px 10px;
+        font-size: 11px;
+        font-weight: 900;
+        cursor: pointer;
+        white-space: nowrap;
+        flex-shrink: 0;
+      }
+      .sip-nav-test-btn:hover { background: #1d4ed8; }
+      .sip-nav-hint {
+        font-size: 10.5px;
+        font-weight: 700;
+        color: #64748b;
+        line-height: 1.45;
+      }
+      .sip-nav-preview-box {
+        margin-top: 10px;
+        padding: 7px 10px;
+        border-radius: 11px;
+        font-size: 11px;
+        font-weight: 700;
+        line-height: 1.45;
+        word-break: break-word;
+      }
+      .sip-nav-preview-box.sip-custom {
+        background: #eff6ff;
+        border: 1px solid #bfdbfe;
+        color: #1e40af;
+      }
+      .sip-nav-preview-box.sip-auto {
+        background: #f1f5f9;
+        border: 1px solid #e2e8f0;
+        color: #64748b;
+      }
 
       /* 底部新增行程鈕 */
       .sip-add-spot-btn {
@@ -2479,11 +2656,6 @@
     const dayTrans = typeof vm.getTransportsForDay === 'function' ? vm.getTransportsForDay(dayIdx + 1) : [];
     const summaryItems = items.filter(i => i && i.inSummary);
 
-    let totalTransitMin = 0;
-    for (let i = 0; i < Math.max(0, items.length - 1); i++) {
-      totalTransitMin += Math.max(0, parseInt(transits[i]?.duration, 10) || 0);
-    }
-
     // 1. 🗂️ 三合一緊湊日頭卡
     let rightControlsHtml = '';
     if (isSingleDayEdit) {
@@ -2504,12 +2676,9 @@
     } else if (vm.isEditor && vm.activeDayTab === 'overview') {
       rightControlsHtml = `
         <div class="sip-day-ctrl">
-          <span class="sip-day-stat sip-tnum">${items.length}站${totalTransitMin > 0 ? ` · ${formatDur(totalTransitMin)}` : ''}</span>
           <button type="button" class="sip-tiny-btn sip-blue" data-act="jump-edit-day" data-day="${dayIdx}">✏️ 編輯</button>
         </div>
       `;
-    } else {
-      rightControlsHtml = `<span class="sip-day-stat sip-tnum">${items.length}站${totalTransitMin > 0 ? ` · 移動${formatDur(totalTransitMin)}` : ''}</span>`;
     }
 
     const metaChipsHtml = (hotels.length > 0 || dayTrans.length > 0)
@@ -2649,19 +2818,20 @@
         }
         const shopMatch = getShoppingMatchInfo(item.activity);
         if (shopMatch) {
-          const shopLabel = shopMatch.allDone
+          const shopLbl = shopMatch.allDone
             ? `✅ 本站已買齊 (${shopMatch.total}/${shopMatch.total})`
             : `🛍️ 本站必買 (${shopMatch.unchecked})`;
-          pills.push(`<button type="button" class="sip-pill sip-pill-btn sip-pill-shop ${shopMatch.allDone ? 'sip-done' : ''}" data-act="open-haul" data-activity="${esc(item.activity)}">${esc(shopLabel)}</button>`);
+          pills.push(`<button type="button" class="sip-pill sip-pill-btn sip-pill-shop ${shopMatch.allDone ? 'sip-done' : ''}" data-act="open-haul" data-activity="${esc(item.activity)}">${esc(shopLbl)}</button>`);
         }
 
-        // 交通接軌列（方案 A：0 分鐘且無轉乘步驟時，唯讀/總行程自動隱藏並保留緊湊間距；編輯模式顯示淡灰提示）
+        // 交通接軌列（方案 2 對齊文字欄左側 ＋ 方案 A：0 分鐘且無步驟於唯讀隱藏）
         let transitRowHtml = '';
         if (!isLast) {
           const tr = transits[idx] || { method: '地鐵/捷運', duration: 0, steps: [] };
           const durMins = Math.max(0, parseInt(tr.duration, 10) || 0);
           const meta = getTransitMeta(tr.method, tr.customMethod);
           const stepCount = Array.isArray(tr.steps) ? tr.steps.filter(s => s && String(s.text || '').trim()).length : 0;
+          const hasCustomNav = Boolean(String(tr.customOrigin || '').trim() || String(tr.customDestination || '').trim());
           const isZeroHidden = durMins <= 0 && stepCount === 0;
 
           if (isZeroHidden && !isSingleDayEdit) {
@@ -2669,7 +2839,9 @@
           } else if (isZeroHidden && isSingleDayEdit) {
             transitRowHtml = `
               <div class="sip-transit-row">
-                <div class="sip-transit-rail" style="border-left-color:#e2e8f0;"></div>
+                <div class="sip-transit-rail" style="border-left-color:#cbd5e1;"></div>
+                <div class="sip-transit-node" style="background:#94a3b8;"></div>
+                <div class="sip-transit-branch" style="border-top-color:#cbd5e1;"></div>
                 <button type="button" class="sip-transit-pill sip-zero-edit"
                         data-act="open-transit-edit"
                         data-day="${dayIdx}" data-idx="${idx}"
@@ -2678,13 +2850,15 @@
                   <span>無移動 · 預覽隱藏</span>
                   <span style="opacity:0.75;">✏️</span>
                 </button>
-                <button type="button" class="sip-insert-btn" data-act="insert-after" data-day="${dayIdx}" data-idx="${idx}">＋ 插入一站</button>
+                <button type="button" class="sip-insert-btn" data-act="insert-after" data-day="${dayIdx}" data-idx="${idx}">＋ 插入</button>
               </div>
             `;
           } else {
             transitRowHtml = `
               <div class="sip-transit-row">
                 <div class="sip-transit-rail" style="border-left-color:${meta.border};"></div>
+                <div class="sip-transit-node" style="background:${meta.color};"></div>
+                <div class="sip-transit-branch" style="border-top-color:${meta.border};"></div>
                 <button type="button" class="sip-transit-pill"
                         data-act="${isSingleDayEdit ? 'open-transit-edit' : 'open-transit-view'}"
                         data-day="${dayIdx}" data-idx="${idx}"
@@ -2693,10 +2867,11 @@
                   <span>${esc(meta.label)}</span>
                   ${durMins > 0 ? `<span class="sip-transit-dur sip-tnum">${esc(formatDur(durMins))}</span>` : ''}
                   ${stepCount > 0 ? `<span style="opacity:0.85;">· ${stepCount}步驟</span>` : ''}
+                  ${hasCustomNav ? `<span title="已自訂導航地點" style="font-size:10px;">📍</span>` : ''}
                   <span style="opacity:0.75;">${isSingleDayEdit ? '✏️' : '▸'}</span>
                 </button>
                 ${isSingleDayEdit ? `
-                  <button type="button" class="sip-insert-btn" data-act="insert-after" data-day="${dayIdx}" data-idx="${idx}">＋ 插入一站</button>
+                  <button type="button" class="sip-insert-btn" data-act="insert-after" data-day="${dayIdx}" data-idx="${idx}">＋ 插入</button>
                 ` : ''}
               </div>
             `;
@@ -3288,6 +3463,8 @@
       method: tr.method || '地鐵/捷運',
       customMethod: tr.customMethod || '',
       duration: Math.max(0, parseInt(tr.duration, 10) || 0),
+      customOrigin: String(tr.customOrigin || '').trim(),
+      customDestination: String(tr.customDestination || '').trim(),
       steps: Array.isArray(tr.steps)
         ? tr.steps.map(s => ({ id: s.id || genId('st_'), icon: s.icon || '🚶', text: s.text || '' }))
         : []
@@ -3302,6 +3479,10 @@
     if (customEl) d.customMethod = customEl.value;
     const durEl = document.getElementById('sip-tr-dur');
     if (durEl) d.duration = Math.max(0, parseInt(durEl.value, 10) || 0);
+    const originEl = document.getElementById('sip-tr-origin');
+    if (originEl) d.customOrigin = originEl.value;
+    const destEl = document.getElementById('sip-tr-dest');
+    if (destEl) d.customDestination = destEl.value;
 
     document.querySelectorAll('[data-st-icon]').forEach(el => {
       const i = Number(el.getAttribute('data-st-icon'));
@@ -3318,8 +3499,12 @@
     const vm = state.vm;
     const d = state.transitDraft;
     const day = vm.tripData?.itinerary?.[state.modalDayIdx];
-    const fromSpot = day?.items?.[state.modalItemIdx]?.activity || '起點';
-    const toSpot = day?.items?.[state.modalItemIdx + 1]?.activity || '終點';
+    const fromItemObj = day?.items?.[state.modalItemIdx] || {};
+    const toItemObj = day?.items?.[state.modalItemIdx + 1] || {};
+    const fromSpot = fromItemObj.activity || '起點';
+    const toSpot = toItemObj.activity || '終點';
+    const autoFrom = extractAutoNavPoint(fromItemObj, vm.tripData?.destination);
+    const autoTo = extractAutoNavPoint(toItemObj, vm.tripData?.destination);
     const durPresets = [0, 5, 10, 15, 20, 30, 45, 60, 90, 120];
 
     const headHtml = `
@@ -3397,6 +3582,34 @@
           </div>
         `}
       </div>
+
+      <!-- 方案 A：Google Maps 導航起訖點微調（留空自動抓取前後站 / 地圖座標） -->
+      <div class="sip-nav-card">
+        <div class="sip-nav-head">
+          <span style="font-size:11.5px;font-weight:900;color:#1e40af;">🗺️ 導航起訖點微調（留空即自動）</span>
+          <button type="button" class="sip-nav-test-btn" data-act="test-tr-nav" title="直接另開 Google Maps 檢查路線是否正確">🧪 試開導航</button>
+        </div>
+
+        <div class="sip-field">
+          <div class="sip-nav-lbl-row">
+            <label for="sip-tr-origin">起點（留空＝${esc(autoFrom.display)}）</label>
+            ${String(d.customOrigin || '').trim() ? `<button type="button" class="sip-nav-clear-btn" data-act="clear-tr-origin">恢復自動</button>` : ''}
+          </div>
+          <input id="sip-tr-origin" type="text" class="sip-input" style="padding:7px 9px;font-size:12.5px;" value="${esc(d.customOrigin || '')}" placeholder="${esc(autoFrom.display)}" />
+        </div>
+
+        <div class="sip-field">
+          <div class="sip-nav-lbl-row">
+            <label for="sip-tr-dest">終點（留空＝${esc(autoTo.display)}）</label>
+            ${String(d.customDestination || '').trim() ? `<button type="button" class="sip-nav-clear-btn" data-act="clear-tr-dest">恢復自動</button>` : ''}
+          </div>
+          <input id="sip-tr-dest" type="text" class="sip-input" style="padding:7px 9px;font-size:12.5px;" value="${esc(d.customDestination || '')}" placeholder="${esc(autoTo.display)}" />
+        </div>
+
+        <div class="sip-nav-hint">
+          💡 若前後站已貼 Google Maps 網址，系統會優先自動抓座標或精準地名；若檢查還是抓歪，可在此手動填入正確地名或地址覆寫。
+        </div>
+      </div>
     `;
 
     const footHtml = `
@@ -3430,18 +3643,23 @@
     }
     if (!Array.isArray(day.transit)) day.transit = [];
     const cleanSteps = (d.steps || []).filter(s => String(s.text || '').trim());
-    day.transit[segIdx] = {
+    const cleanOrigin = String(d.customOrigin || '').trim();
+    const cleanDest = String(d.customDestination || '').trim();
+    const nextTransit = {
       method: d.method || '地鐵/捷運',
       customMethod: d.method === '自訂' ? String(d.customMethod || '').trim() : '',
       duration: Math.max(0, Number(d.duration) || 0),
       steps: cleanSteps,
       showSteps: false
     };
+    if (cleanOrigin) nextTransit.customOrigin = cleanOrigin;
+    if (cleanDest) nextTransit.customDestination = cleanDest;
+    day.transit[segIdx] = nextTransit;
 
     if (typeof vm.recalculateDay === 'function') vm.recalculateDay(dayIdx);
     closeModal();
     scheduleRender(true);
-    showToast('🚆 已更新交通時間並順延後續行程');
+    showToast('🚆 已更新交通時間與導航設定');
   }
 
   // ==========================================================================
@@ -3474,7 +3692,7 @@
     const meta = getTransitMeta(tr.method, tr.customMethod);
     const totalSegs = Math.max(0, day.items.length - 1);
     const steps = Array.isArray(tr.steps) ? tr.steps.filter(s => s && s.text) : [];
-    const dirUrl = buildMapsDirUrl(fromItem, toItem, tr.method, vm.tripData?.destination);
+    const navInfo = resolveTransitNavInfo(fromItem, toItem, tr, vm.tripData?.destination);
 
     const headHtml = `
       <div style="min-width:0;">
@@ -3530,8 +3748,12 @@
           </div>
         `}
 
-        <a href="${esc(dirUrl)}" target="_blank" rel="noopener noreferrer"
-           style="margin-top:12px;width:100%;display:flex;align-items:center;justify-content:center;gap:6px;padding:10px;border-radius:12px;text-decoration:none;color:#ffffff;font-size:13px;font-weight:900;background:${meta.grad};box-shadow:0 6px 14px rgba(15,23,42,0.16);">
+        <div class="sip-nav-preview-box ${navInfo.hasCustom ? 'sip-custom' : 'sip-auto'}">
+          ${navInfo.hasCustom ? '📍 自訂導航：' : '🤖 自動導航：'}<strong>${esc(navInfo.originDisplay)}</strong> ➔ <strong>${esc(navInfo.destDisplay)}</strong>
+        </div>
+
+        <a href="${esc(navInfo.url)}" target="_blank" rel="noopener noreferrer"
+           style="margin-top:10px;width:100%;display:flex;align-items:center;justify-content:center;gap:6px;padding:10px;border-radius:12px;text-decoration:none;color:#ffffff;font-size:13px;font-weight:900;background:${meta.grad};box-shadow:0 6px 14px rgba(15,23,42,0.16);">
           <span>🗺️</span><span>開啟 Google Maps 路線導航</span>
         </a>
       </div>
@@ -4246,6 +4468,22 @@
       syncTransitInputsToDraft();
       state.transitDraft.steps.splice(Number(el.getAttribute('data-sidx')), 1);
       renderTransitEditModal();
+    } else if (act === 'clear-tr-origin' && state.transitDraft) {
+      syncTransitInputsToDraft();
+      state.transitDraft.customOrigin = '';
+      renderTransitEditModal();
+    } else if (act === 'clear-tr-dest' && state.transitDraft) {
+      syncTransitInputsToDraft();
+      state.transitDraft.customDestination = '';
+      renderTransitEditModal();
+    } else if (act === 'test-tr-nav' && state.transitDraft) {
+      syncTransitInputsToDraft();
+      const d = vm.tripData?.itinerary?.[state.modalDayIdx];
+      const fromItem = d?.items?.[state.modalItemIdx] || {};
+      const toItem = d?.items?.[state.modalItemIdx + 1] || {};
+      const navInfo = resolveTransitNavInfo(fromItem, toItem, state.transitDraft, vm.tripData?.destination);
+      window.open(navInfo.url, '_blank', 'noopener,noreferrer');
+      showToast(`🧪 已試開導航：${navInfo.originDisplay} ➔ ${navInfo.destDisplay}`);
     } else if (act === 'save-transit') {
       saveTransitEditModal();
     } else if (act === 'open-backup-add') {
