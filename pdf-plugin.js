@@ -34,21 +34,21 @@
 
   const EXPENSE_CATEGORIES = [
     { name: '機票', icon: '✈️', color: '#3b82f6' },
-    { name: '住宿', icon: '🏨', color: '#8b5cf6' },
-    { name: '交通', icon: '🚅', color: '#10b981' },
-    { name: '餐飲', icon: '🍔', color: '#f59e0b' },
-    { name: '門票', icon: '🎟️', color: '#f43f5e' },
-    { name: '購物', icon: '🛍️', color: '#ec4899' },
-    { name: '娛樂', icon: '🎡', color: '#06b6d4' },
-    { name: '其他', icon: '📄', color: '#64748b' }
-  ];
+  // 與 itinerary-plugin.js 一致的風格 A 彩色前置提示詞色票與自訂調色盤
+  const PREFIX_COLOR_PALETTES = {
+    sky:    { bg: '#f0f9ff', border: '#7dd3fc', text: '#0369a1' },
+    indigo: { bg: '#eef2ff', border: '#a5b4fc', text: '#3730a3' },
+    orange: { bg: '#fff7ed', border: '#fdba74', text: '#c2410c' },
+    pink:   { bg: '#fdf2f8', border: '#f9a8d4', text: '#be185d' },
+    green:  { bg: '#ecfdf5', border: '#6ee7b7', text: '#047857' },
+    purple: { bg: '#f5f3ff', border: '#c4b5fd', text: '#6d28d9' }
+  };
 
-  // 與 itinerary-plugin.js 一致的風格 A 彩色前置提示詞色票
   const PREFIX_TAG_GROUPS = [
+    { bg: '#f0f9ff', border: '#7dd3fc', text: '#0369a1', tags: ['停車場', '搭機', '取車', '還車', '加油/充電', '休息站', '搭車/船'] },
+    { bg: '#eef2ff', border: '#a5b4fc', text: '#3730a3', tags: ['住宿', '入住', '退房', '寄放行李'] },
     { bg: '#fff7ed', border: '#fdba74', text: '#c2410c', tags: ['早餐', '午餐', '下午茶', '晚餐', '宵夜', '咖啡/甜點'] },
-    { bg: '#fdf2f8', border: '#f9a8d4', text: '#be185d', tags: ['購物', '伴手禮', '藥妝', '免稅'] },
-    { bg: '#eef2ff', border: '#a5b4fc', text: '#3730a3', tags: ['入住', '退房', '寄放行李'] },
-    { bg: '#f0f9ff', border: '#7dd3fc', text: '#0369a1', tags: ['搭機', '取車', '還車', '搭車/船'] },
+    { bg: '#fdf2f8', border: '#f9a8d4', text: '#be185d', tags: ['購物', '超市', '伴手禮', '藥妝', '免稅'] },
     { bg: '#ecfdf5', border: '#6ee7b7', text: '#047857', tags: ['必去', '泡湯', '夜景', '體驗'] }
   ];
 
@@ -319,21 +319,21 @@
 
   function formatDurationCN(val) {
     const m = parseInt(val, 10);
-    if (isNaN(m) || m <= 0) return '';
-    if (m < 60) return `${m}分鐘`;
-    const h = Math.floor(m / 60);
-    const rm = m % 60;
-    return rm > 0 ? `${h}小時${rm}分` : `${h}小時`;
-  }
-
-  function renderPrefixTagHtml(tagStr) {
+  function renderPrefixTagHtml(tagStr, customTags) {
     const clean = String(tagStr || '').trim();
     if (!clean) return '';
-    let tone = { bg: '#f5f3ff', border: '#c4b5fd', text: '#6d28d9' };
-    for (const grp of PREFIX_TAG_GROUPS) {
-      if (grp.tags.includes(clean)) {
-        tone = grp;
-        break;
+    let tone = PREFIX_COLOR_PALETTES.purple;
+    const customHit = Array.isArray(customTags)
+      ? customTags.find(c => c && String(c.text || '').trim() === clean)
+      : null;
+    if (customHit && PREFIX_COLOR_PALETTES[customHit.colorKey]) {
+      tone = PREFIX_COLOR_PALETTES[customHit.colorKey];
+    } else {
+      for (const grp of PREFIX_TAG_GROUPS) {
+        if (grp.tags.includes(clean)) {
+          tone = grp;
+          break;
+        }
       }
     }
     return `<span class="spot-prefix-tag" style="background:${tone.bg};border-color:${tone.border};color:${tone.text};">${esc(clean)}</span>`;
@@ -1592,7 +1592,7 @@
                     <div class="spot-top-flex">
                       <div class="spot-text-col">
                         <div class="spot-title ${item.isImportant ? 'important' : ''}">
-                          <span class="spot-cat">${esc(catIcon)}</span>${renderPrefixTagHtml(item.prefixTag)}${item.isImportant ? '<span class="spot-star">⭐</span>' : ''}${esc(title)}
+                          <span class="spot-cat">${esc(catIcon)}</span>${renderPrefixTagHtml(item.prefixTag, t.customPrefixTags)}${item.isImportant ? '<span class="spot-star">⭐</span>' : ''}${esc(title)}
                         </div>
                         ${pills.length > 0 ? `<div class="pills">${pills.join('')}</div>` : ''}
                         ${cleanMemo ? `<div class="spot-memo">${cleanMemo}</div>` : ''}
