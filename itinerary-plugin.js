@@ -535,15 +535,15 @@
         -webkit-tap-highlight-color: transparent;
       }
 
-      /* 方案 A：緊湊型上半部 Header（鎖定顯影與不透明白底，避免受外層濾鏡或樣式淡化） */
+      /* 方案 A：緊湊型上半部 Header（維持透明底色，讓背景淡化封面圖完整透出） */
       #sip-compact-header {
         display: block !important;
         opacity: 1 !important;
         visibility: visible !important;
         position: relative;
-        z-index: 5;
+        z-index: 10;
         width: 100%;
-        background: #ffffff;
+        background: transparent;
       }
       .sip-hdr-wrap {
         max-width: 64rem;
@@ -704,8 +704,8 @@
 
       /* 總行程 / Day 1 / Day 2 精實切換條 */
       .sip-hdr-days-bar {
-        background: rgba(248, 250, 252, 0.9);
-        border-top: 1px solid #f1f5f9;
+        background: rgba(248, 250, 252, 0.76);
+        border-top: 1px solid rgba(241, 245, 249, 0.75);
         width: 100%;
       }
       .sip-hdr-days-inner {
