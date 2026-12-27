@@ -27,8 +27,11 @@
     settingsOpen: false,    // 編輯模式右上角「⚙️」展開狀態
     activeFilter: 'ALL',    // 類別篩選狀態
     modalTransIdx: null,    // 全螢幕亮票索引 (null 表示關閉)
+    scrollLocked: false,
+    savedScrollY: 0,
     microQueued: false,
     lastStageHtml: '',
+    lastModalBodyHtml: '',
     toastTimer: null,
     bodyPrevOverflow: '',
     htmlPrevOverflow: '',
@@ -287,6 +290,12 @@
         display: none !important;
       }
 
+      /* 開啟亮票模式時暫停底層跑馬燈動畫，徹底消除 GPU 合成閃爍 */
+      body.strp-modal-open .smp-track,
+      body.strp-modal-open .marquee-track {
+        animation-play-state: paused !important;
+      }
+
       #strp-inline-stage, #strp-inline-stage *,
       #strp-overlay-root, #strp-overlay-root * {
         box-sizing: border-box;
@@ -487,14 +496,20 @@
         background: #ffffff;
         border-radius: 26px;
         overflow: hidden;
-        box-shadow: 0 12px 32px rgba(15, 23, 42, 0.09);
+        box-shadow: 0 10px 28px rgba(15, 23, 42, 0.09);
         border: 1px solid rgba(15, 23, 42, 0.08);
         position: relative;
-        transition: transform 0.2s ease, box-shadow 0.2s ease;
+        backface-visibility: hidden;
+        -webkit-backface-visibility: hidden;
       }
-      .strp-ticket:hover {
-        transform: translateY(-2px);
-        box-shadow: 0 16px 38px rgba(15, 23, 42, 0.13);
+      @media (hover: hover) {
+        .strp-ticket {
+          transition: transform 0.2s ease, box-shadow 0.2s ease;
+        }
+        .strp-ticket:hover {
+          transform: translateY(-2px);
+          box-shadow: 0 16px 38px rgba(15, 23, 42, 0.13);
+        }
       }
 
       /* 票頭區 */
@@ -519,7 +534,6 @@
       }
       .strp-type-pill {
         background: rgba(255, 255, 255, 0.22);
-        backdrop-filter: blur(6px);
         border: 1px solid rgba(255, 255, 255, 0.26);
         color: #ffffff;
         border-radius: 999px;
@@ -999,9 +1013,11 @@
         object-fit: cover;
         cursor: pointer;
         flex-shrink: 0;
-        transition: transform 0.16s ease;
       }
-      .strp-thumb-img:hover { transform: scale(1.04); }
+      @media (hover: hover) {
+        .strp-thumb-img { transition: transform 0.16s ease; }
+        .strp-thumb-img:hover { transform: scale(1.04); }
+      }
 
       /* 底部條碼頁尾 */
       .strp-foot {
@@ -1043,14 +1059,13 @@
 
       /* ====================================================================
        * 全螢幕「櫃檯亮票模式」Modal（z-index: 720，低於主程式大圖 z-[800]）
+       * 移除毛玻璃濾鏡與殘留 transform，啟用獨立 GPU 捲動層防滑動閃爍
        * ==================================================================== */
       .strp-backdrop {
         position: fixed;
         inset: 0;
         z-index: 720;
-        background: rgba(15, 23, 42, 0.78);
-        backdrop-filter: blur(6px);
-        -webkit-backdrop-filter: blur(6px);
+        background: rgba(15, 23, 42, 0.88);
         display: flex;
         align-items: center;
         justify-content: center;
@@ -1065,11 +1080,12 @@
         display: flex;
         flex-direction: column;
         gap: 10px;
-        animation: strpPop 0.2s ease-out;
+        animation: strpPop 0.16s ease-out;
+        isolation: isolate;
       }
       @keyframes strpPop {
-        from { opacity: 0; transform: scale(0.95) translateY(8px); }
-        to { opacity: 1; transform: scale(1) translateY(0); }
+        from { opacity: 0; }
+        to { opacity: 1; }
       }
       .strp-modal-top {
         display: flex;
@@ -1077,6 +1093,7 @@
         justify-content: space-between;
         color: #ffffff;
         padding: 0 4px;
+        flex-shrink: 0;
       }
       .strp-modal-tag {
         font-size: 12.5px;
@@ -1108,11 +1125,22 @@
         overscroll-behavior: contain;
         touch-action: pan-y;
         border-radius: 26px;
+        transform: translateZ(0);
+        -webkit-transform: translateZ(0);
+        backface-visibility: hidden;
+        -webkit-backface-visibility: hidden;
+        isolation: isolate;
       }
-      .strp-modal-scroll .strp-ticket:hover { transform: none; }
+      .strp-modal-scroll .strp-ticket {
+        transition: none;
+      }
+      .strp-modal-scroll .strp-ticket:hover {
+        transform: none;
+        box-shadow: 0 10px 28px rgba(15, 23, 42, 0.09);
+      }
       .strp-modal-scroll .strp-perf-divider::before,
       .strp-modal-scroll .strp-perf-divider::after {
-        background: rgba(15, 23, 42, 0.8);
+        background: #0f172a;
         border-color: transparent;
       }
       .strp-modal-nav {
@@ -1209,16 +1237,34 @@
   }
 
   function lockScroll() {
-    if (state.modalTransIdx !== null) return;
+    if (state.scrollLocked) return;
+    state.scrollLocked = true;
+    state.savedScrollY = window.scrollY || window.pageYOffset || 0;
     state.bodyPrevOverflow = document.body.style.overflow;
     state.htmlPrevOverflow = document.documentElement.style.overflow;
+    document.body.classList.add('strp-modal-open');
     document.body.style.overflow = 'hidden';
     document.documentElement.style.overflow = 'hidden';
+    document.body.style.position = 'fixed';
+    document.body.style.top = `-${state.savedScrollY}px`;
+    document.body.style.left = '0';
+    document.body.style.right = '0';
+    document.body.style.width = '100%';
   }
 
   function unlockScroll() {
+    if (!state.scrollLocked) return;
+    if (state.modalTransIdx !== null) return;
+    state.scrollLocked = false;
+    document.body.classList.remove('strp-modal-open');
     document.body.style.overflow = state.bodyPrevOverflow || '';
     document.documentElement.style.overflow = state.htmlPrevOverflow || '';
+    document.body.style.position = '';
+    document.body.style.top = '';
+    document.body.style.left = '';
+    document.body.style.right = '';
+    document.body.style.width = '';
+    window.scrollTo(0, state.savedScrollY || 0);
   }
 
   // ==========================================================================
@@ -1229,6 +1275,7 @@
     if (!appEl) return null;
     const h2List = appEl.querySelectorAll('h2');
     for (const h2 of h2List) {
+      if (h2.closest('#strp-inline-stage')) continue;
       if ((h2.textContent || '').includes('交通票券與租車')) {
         let cur = h2.parentElement;
         while (cur && cur !== appEl) {
@@ -1257,9 +1304,13 @@
   }
 
   function setStageHtml(stage, html) {
-    if (!stage || state.lastStageHtml === html) return;
+    if (!stage) return;
+    if (state.lastStageHtml === html && stage.childElementCount > 0) return;
+    const prevFilterLeft = stage.querySelector('.strp-filter-bar')?.scrollLeft || 0;
     state.lastStageHtml = html;
     stage.innerHTML = html;
+    const newFilterBar = stage.querySelector('.strp-filter-bar');
+    if (newFilterBar) newFilterBar.scrollLeft = prevFilterLeft;
   }
 
   function cleanupInlineStage() {
@@ -1275,14 +1326,16 @@
   }
 
   // ==========================================================================
-  // 7. 渲染單張「🚗 自駕租車」頂級電子憑證卡
+  // 7. 渲染「🚗 租車」專屬電子憑證票卡
   // ==========================================================================
   function renderRentalCard(trans, idx, totalCount, isModal) {
     const vm = state.vm;
     const theme = getTransportTheme(trans);
-    const title = (trans.name || '自駕租車明細').trim();
+    const title = (trans.name || trans.rentalCompany || '自駕租車明細').trim();
     const daysLabel = computeRentalDaysLabel(trans.depDate, trans.arrDate);
-    const imgList = Array.isArray(trans.images) ? trans.images : [];
+    const refStr = String(trans.bookingRef || '').trim().toUpperCase();
+    const orderStr = String(trans.orderNo || '').trim();
+    const imgList = Array.isArray(trans.images) ? trans.images.filter(Boolean) : [];
     const dest = vm.tripData?.destination || '';
 
     const editToolsHtml = (!isModal && vm.isEditor)
@@ -1298,56 +1351,79 @@
       `
       : '';
 
-    // 確認編號 / 訂單編號 / 駕駛姓名 / SIPP 碼（全員可見，點擊即可複製）
-    const codeItems = [];
-    if (trans.bookingRef) codeItems.push({ lbl: '確認編號', val: trans.bookingRef, icon: '🔖' });
-    if (trans.orderNo) codeItems.push({ lbl: '訂單編號', val: trans.orderNo, icon: '🧾' });
-    if (trans.driverName) codeItems.push({ lbl: '駕駛姓名', val: trans.driverName, icon: '🪪' });
-    if (trans.sippCode) codeItems.push({ lbl: 'SIPP 碼', val: trans.sippCode, icon: '🏷️' });
+    const refBadgeHtml = refStr
+      ? `<button type="button" class="strp-ref-badge" data-act="copy" data-text="${esc(refStr)}" data-label="確認編號 ${esc(refStr)}" title="點擊複製確認編號">
+          <span>${esc(refStr)}</span><span style="font-size:10px;">📋</span>
+         </button>`
+      : '';
 
-    const codeGridHtml = codeItems.length > 0
+    // 確認編號 / 訂單編號 / 駕駛姓名互動格
+    const codeCells = [];
+    if (refStr) {
+      codeCells.push(`
+        <button type="button" class="strp-code-cell" data-act="copy" data-text="${esc(refStr)}" data-label="確認編號 ${esc(refStr)}">
+          <div class="strp-code-cell-head"><span>🔖 確認編號</span><span>📋</span></div>
+          <div class="strp-code-cell-val">${esc(refStr)}</div>
+        </button>
+      `);
+    }
+    if (orderStr) {
+      codeCells.push(`
+        <button type="button" class="strp-code-cell" data-act="copy" data-text="${esc(orderStr)}" data-label="訂單編號 ${esc(orderStr)}">
+          <div class="strp-code-cell-head"><span>🧾 訂單編號</span><span>📋</span></div>
+          <div class="strp-code-cell-val">${esc(orderStr)}</div>
+        </button>
+      `);
+    }
+    if (trans.driverName) {
+      codeCells.push(`
+        <button type="button" class="strp-code-cell" data-act="copy" data-text="${esc(trans.driverName)}" data-label="駕駛姓名">
+          <div class="strp-code-cell-head"><span>🪪 駕駛姓名</span><span>📋</span></div>
+          <div class="strp-code-cell-val" style="font-family:inherit;">${esc(trans.driverName)}</div>
+        </button>
+      `);
+    }
+    if (trans.sippCode) {
+      codeCells.push(`
+        <button type="button" class="strp-code-cell" data-act="copy" data-text="${esc(trans.sippCode)}" data-label="車組代碼">
+          <div class="strp-code-cell-head"><span>🏷️ 車組代碼</span><span>📋</span></div>
+          <div class="strp-code-cell-val">${esc(trans.sippCode)}</div>
+        </button>
+      `);
+    }
+    const codeGridHtml = codeCells.length > 0
+      ? `<div class="strp-code-grid">${codeCells.join('')}</div>`
+      : '';
+
+    // 車型與規格膠囊
+    const specs = [];
+    if (trans.seats) specs.push(`👥 ${trans.seats}人座`);
+    if (trans.luggageCapacity) specs.push(`🧳 ${trans.luggageCapacity}件行李`);
+    if (trans.transmission) specs.push(`⚙️ ${trans.transmission}`);
+    if (trans.hasEtc) specs.push('🛣️ 附 ETC');
+    if (trans.hasSnowTires) specs.push('❄️ 雪胎');
+    const carBoxHtml = (trans.carModel || specs.length > 0)
       ? `
-        <div class="strp-code-grid" style="${codeItems.length === 1 ? 'grid-template-columns:1fr;' : ''}">
-          ${codeItems.map(c => `
-            <button type="button" class="strp-code-cell" data-act="copy" data-text="${esc(c.val)}" data-label="${esc(c.lbl)}" title="點擊複製${esc(c.lbl)}">
-              <div class="strp-code-cell-head">
-                <span>${c.icon} ${esc(c.lbl)}</span>
-                <span style="color:#2563eb;">📋</span>
-              </div>
-              <div class="strp-code-cell-val">${esc(c.val)}</div>
-            </button>
-          `).join('')}
+        <div class="strp-car-box" style="background:${theme.soft};border-color:${theme.border};">
+          ${trans.carModel ? `
+            <div class="strp-car-title-row">
+              <div class="strp-car-model">🚘 ${esc(trans.carModel)}</div>
+            </div>
+          ` : ''}
+          ${specs.length > 0 ? `<div class="strp-spec-row">${specs.map(s => `<span class="strp-spec-pill">${esc(s)}</span>`).join('')}</div>` : ''}
         </div>
       `
       : '';
 
-    // 車型與規格膠囊
-    const specPills = [];
-    if (trans.seats) specPills.push(`👥 ${trans.seats}人座`);
-    if (trans.luggageCapacity) specPills.push(`🧳 ${trans.luggageCapacity}件行李`);
-    specPills.push(`⚙️ ${trans.transmission || '自排'}`);
-    specPills.push('❄️ 車內空調');
-
-    const carBoxHtml = `
-      <div class="strp-car-box" style="background:${theme.soft};border-color:${theme.border};">
-        <div class="strp-car-title-row">
-          <div class="strp-car-model">🚘 ${esc(trans.carModel || '尚未指定預訂車型')}</div>
-        </div>
-        <div class="strp-spec-row">
-          ${specPills.map(s => `<span class="strp-spec-pill" style="border-color:${theme.border};">${esc(s)}</span>`).join('')}
-        </div>
-      </div>
-    `;
-
     // 營業所實戰行動卡
-    const hasBranchInfo = Boolean(trans.branchName || trans.depAddress || trans.depPhone || trans.depHours || trans.depDirections);
-    const branchHtml = hasBranchInfo
+    const hasBranch = Boolean(trans.branchName || trans.depAddress || trans.depPhone || trans.depHours);
+    const branchHtml = hasBranch
       ? `
         <div class="strp-branch-box">
-          ${trans.branchName ? `<div class="strp-branch-name"><span>📍</span><span>${esc(trans.branchName)}</span></div>` : ''}
+          ${trans.branchName ? `<div class="strp-branch-name"><span>🏢</span><span>${esc(trans.branchName)}</span></div>` : ''}
           ${trans.depAddress ? `
             <div class="strp-info-row">
-              <div class="strp-info-main">🏢 ${esc(trans.depAddress)}</div>
+              <div class="strp-info-main">📍 ${esc(trans.depAddress)}</div>
               <button type="button" class="strp-mini-act" data-act="copy" data-text="${esc(trans.depAddress)}" data-label="營業所地址">📋 複製</button>
             </div>
           ` : ''}
@@ -1358,25 +1434,34 @@
             </div>
           ` : ''}
           ${trans.depHours ? `<div class="strp-info-row"><div class="strp-info-main">⏰ 營業時間：${esc(trans.depHours)}</div></div>` : ''}
-          ${trans.depDirections ? `<div class="strp-memo-box" style="border-left-color:${theme.accent};">🚶 ${nl2br(trans.depDirections)}</div>` : ''}
         </div>
       `
       : '';
 
-    // 底部行動按鈕列（Google Maps ＋ 亮票）
-    const mapsUrl = buildMapsUrl(trans.depLink, trans.depAddress || trans.branchName || trans.depLoc, dest);
-    const actionsList = [];
-    if (mapsUrl) {
-      actionsList.push(`<a href="${esc(mapsUrl)}" target="_blank" rel="noopener noreferrer" class="strp-act-btn"><span>🗺️</span><span>Google Maps</span></a>`);
-    }
-    if (!isModal) {
-      actionsList.push(`<button type="button" class="strp-act-btn strp-primary" style="background:${theme.grad};" data-act="open-modal" data-idx="${idx}"><span>🎫</span><span>亮票模式</span></button>`);
-    }
-    const actionsHtml = actionsList.length > 0
-      ? `<div class="strp-actions strp-cols-${actionsList.length}">${actionsList.join('')}</div>`
+    const dirMemoHtml = trans.depDirections
+      ? `<div class="strp-memo-box" style="border-left-color:${theme.accent};">🚶 取車指引：${nl2br(trans.depDirections)}</div>`
+      : '';
+    const memoHtml = trans.memo
+      ? `<div class="strp-memo-box" style="border-left-color:${theme.accent};">📝 ${nl2br(trans.memo)}</div>`
       : '';
 
-    // 憑證相簿
+    // 底部快捷動作列（取車導航 / 還車導航 / 亮票模式）
+    const pickMapUrl = buildMapsUrl(trans.depLink, trans.depAddress || trans.branchName || trans.depLoc, dest);
+    const dropMapUrl = buildMapsUrl(trans.arrLink, trans.arrLoc, dest);
+    const actBtns = [];
+    if (pickMapUrl) {
+      actBtns.push(`<a href="${esc(pickMapUrl)}" target="_blank" rel="noopener noreferrer" class="strp-act-btn"><span>🗺️</span><span>取車導航</span></a>`);
+    }
+    if (dropMapUrl && dropMapUrl !== pickMapUrl) {
+      actBtns.push(`<a href="${esc(dropMapUrl)}" target="_blank" rel="noopener noreferrer" class="strp-act-btn"><span>🏁</span><span>還車點</span></a>`);
+    }
+    if (!isModal) {
+      actBtns.push(`<button type="button" class="strp-act-btn strp-primary" style="background:${theme.grad};" data-act="open-modal" data-idx="${idx}"><span>🎫</span><span>亮票</span></button>`);
+    }
+    const actionsHtml = actBtns.length > 0
+      ? `<div class="strp-actions strp-cols-${actBtns.length}">${actBtns.join('')}</div>`
+      : '';
+
     const vouchersHtml = imgList.length > 0
       ? `
         <div class="strp-voucher-strip">
@@ -1398,14 +1483,14 @@
         <div class="strp-head" style="background:${theme.grad};">
           <div class="strp-head-top">
             <div class="strp-head-badges">
-              <span class="strp-type-pill">${theme.icon} ${esc(theme.badgeText)}</span>
-              ${trans.rentalCompany ? `<span class="strp-sub-pill">${esc(trans.rentalCompany)}</span>` : ''}
-              ${daysLabel ? `<span class="strp-sub-pill">📅 ${esc(daysLabel)}</span>` : ''}
+              <span class="strp-type-pill">${theme.icon} ${esc(trans.rentalCompany || theme.badgeText)}</span>
+              ${daysLabel ? `<span class="strp-sub-pill">${esc(daysLabel)}</span>` : ''}
             </div>
             ${editToolsHtml}
           </div>
           <div class="strp-head-main">
             <div class="strp-ticket-name">${esc(title)}</div>
+            ${refBadgeHtml}
           </div>
         </div>
 
@@ -1414,22 +1499,24 @@
           <div class="strp-rental-grid">
             <div class="strp-rental-box">
               <span class="strp-micro-lbl">PICK-UP 取車</span>
-              <span class="strp-rental-date">${esc(trans.depDate || '未設日期')}</span>
-              <span class="strp-rental-time" style="color:${theme.accent};">${esc(trans.depTime || '--:--')}</span>
-              <div class="strp-rental-loc">${esc(trans.depLoc || '未填取車地點')}</div>
+              <div class="strp-rental-date">${esc(trans.depDate || '未設日期')}</div>
+              <div class="strp-rental-time" style="color:${theme.accent};">${esc(trans.depTime || '--:--')}</div>
+              <div class="strp-rental-loc">${esc(trans.depLoc || trans.branchName || '未填取車點')}</div>
             </div>
             <div class="strp-rental-arrow">➔</div>
             <div class="strp-rental-box strp-right">
               <span class="strp-micro-lbl">DROP-OFF 還車</span>
-              <span class="strp-rental-date">${esc(trans.arrDate || '未設日期')}</span>
-              <span class="strp-rental-time" style="color:${theme.accent};">${esc(trans.arrTime || '--:--')}</span>
-              <div class="strp-rental-loc">${esc(trans.arrLoc || '未填還車地點')}</div>
+              <div class="strp-rental-date">${esc(trans.arrDate || '未設日期')}</div>
+              <div class="strp-rental-time" style="color:${theme.accent};">${esc(trans.arrTime || '--:--')}</div>
+              <div class="strp-rental-loc">${esc(trans.arrLoc || trans.depLoc || '同店還車')}</div>
             </div>
           </div>
 
           ${codeGridHtml}
           ${carBoxHtml}
           ${branchHtml}
+          ${dirMemoHtml}
+          ${memoHtml}
           ${actionsHtml}
         </div>
 
@@ -1437,7 +1524,7 @@
         ${vouchersHtml}
 
         <div class="strp-foot">
-          <div class="strp-barcode-wrap">${renderBarcodeSvg(`${trans.bookingRef || ''}${trans.orderNo || ''}${idx}`)}</div>
+          <div class="strp-barcode-wrap">${renderBarcodeSvg(`${refStr}${orderStr}${title}${idx}`)}</div>
           <div class="strp-foot-meta">${esc(theme.code)}</div>
         </div>
       </div>
@@ -1747,7 +1834,7 @@
     if (immediate) {
       state.microQueued = false;
       renderTransportStageNow(0);
-      if (state.modalTransIdx !== null) renderFullscreenModal();
+      if (state.modalTransIdx !== null) renderFullscreenModal(false);
       return;
     }
     if (state.microQueued) return;
@@ -1755,29 +1842,30 @@
     Promise.resolve().then(() => {
       state.microQueued = false;
       renderTransportStageNow(0);
-      if (state.modalTransIdx !== null) renderFullscreenModal();
+      if (state.modalTransIdx !== null) renderFullscreenModal(false);
     });
   }
 
   // ==========================================================================
-  // 10. 全螢幕「櫃檯亮票模式」Modal
+  // 10. 全螢幕「櫃檯亮票模式」Modal（外框單次建立 ＋ 局部差異更新，防閃爍）
   // ==========================================================================
-  function openFullscreenModal(idx) {
+  function openFullscreenModal(idx, resetScroll = true) {
     const list = state.vm?.tripData?.transports || [];
     if (idx < 0 || idx >= list.length) return;
     lockScroll();
     state.modalTransIdx = idx;
-    renderFullscreenModal();
+    renderFullscreenModal(resetScroll);
   }
 
   function closeFullscreenModal() {
     if (state.modalTransIdx === null) return;
     state.modalTransIdx = null;
+    state.lastModalBodyHtml = '';
     if (modalHostEl) modalHostEl.innerHTML = '';
     unlockScroll();
   }
 
-  function renderFullscreenModal() {
+  function renderFullscreenModal(resetScroll = false) {
     if (!modalHostEl || state.modalTransIdx === null) return;
     const list = state.vm?.tripData?.transports || [];
     const idx = state.modalTransIdx;
@@ -1788,23 +1876,50 @@
     }
 
     const total = list.length;
+    const tagText = `🎫 櫃檯亮票模式 · ${item.type || '交通憑證'}`;
+    const cardHtml = renderTransportCard(item, idx, total, true);
+    const navHtml = total > 1
+      ? `
+        <button type="button" class="strp-nav-btn" data-act="modal-prev" ${idx <= 0 ? 'disabled' : ''}>◀ 上一張</button>
+        <span class="strp-nav-counter">第 ${idx + 1} / ${total} 張憑證</span>
+        <button type="button" class="strp-nav-btn" data-act="modal-next" ${idx >= total - 1 ? 'disabled' : ''}>下一張 ▶</button>
+      `
+      : '';
+
+    const existingScroll = document.getElementById('strp-modal-scroll');
+    if (existingScroll) {
+      const tagEl = document.getElementById('strp-modal-tag');
+      const navEl = document.getElementById('strp-modal-nav');
+      if (tagEl && tagEl.textContent !== tagText) tagEl.textContent = tagText;
+      if (state.lastModalBodyHtml !== cardHtml) {
+        const prevTop = existingScroll.scrollTop;
+        state.lastModalBodyHtml = cardHtml;
+        existingScroll.innerHTML = cardHtml;
+        existingScroll.scrollTop = resetScroll ? 0 : prevTop;
+      } else if (resetScroll) {
+        existingScroll.scrollTop = 0;
+      }
+      if (navEl) {
+        navEl.innerHTML = navHtml;
+        navEl.style.display = total > 1 ? 'flex' : 'none';
+      }
+      return;
+    }
+
+    state.lastModalBodyHtml = cardHtml;
     modalHostEl.innerHTML = `
       <div class="strp-backdrop" data-act="close-backdrop">
         <div class="strp-modal-shell">
           <div class="strp-modal-top">
-            <span class="strp-modal-tag">🎫 櫃檯亮票模式 · ${esc(item.type || '交通憑證')}</span>
+            <span id="strp-modal-tag" class="strp-modal-tag">${esc(tagText)}</span>
             <button type="button" class="strp-modal-close" data-act="close-modal">✕</button>
           </div>
-          <div class="strp-modal-scroll">
-            ${renderTransportCard(item, idx, total, true)}
+          <div id="strp-modal-scroll" class="strp-modal-scroll">
+            ${cardHtml}
           </div>
-          ${total > 1 ? `
-            <div class="strp-modal-nav">
-              <button type="button" class="strp-nav-btn" data-act="modal-prev" ${idx <= 0 ? 'disabled' : ''}>◀ 上一張</button>
-              <span class="strp-nav-counter">第 ${idx + 1} / ${total} 張憑證</span>
-              <button type="button" class="strp-nav-btn" data-act="modal-next" ${idx >= total - 1 ? 'disabled' : ''}>下一張 ▶</button>
-            </div>
-          ` : ''}
+          <div id="strp-modal-nav" class="strp-modal-nav" style="${total > 1 ? '' : 'display:none;'}">
+            ${navHtml}
+          </div>
         </div>
       </div>
     `;
