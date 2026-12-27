@@ -49,6 +49,35 @@
 
   const BACKUP_TAGS = ['☔ 雨天備案', '🍽️ 候補美食', '💡 口袋景點', '🛍️ 順路逛逛'];
 
+  // 風格 A：5 大類旅遊前置提示詞庫（自動依性質配柔和識別色，不寫入景點名稱本體）
+  const PREFIX_TAG_GROUPS = [
+    {
+      label: '🍽️ 餐飲美食',
+      bg: '#fff7ed', border: '#fdba74', text: '#c2410c',
+      tags: ['早餐', '午餐', '下午茶', '晚餐', '宵夜', '咖啡/甜點']
+    },
+    {
+      label: '🛍️ 購物採買',
+      bg: '#fdf2f8', border: '#f9a8d4', text: '#be185d',
+      tags: ['購物', '伴手禮', '藥妝', '免稅']
+    },
+    {
+      label: '🏨 住宿行李',
+      bg: '#eef2ff', border: '#a5b4fc', text: '#3730a3',
+      tags: ['入住', '退房', '寄放行李']
+    },
+    {
+      label: '🚗 交通租車',
+      bg: '#f0f9ff', border: '#7dd3fc', text: '#0369a1',
+      tags: ['搭機', '取車', '還車', '搭車/船']
+    },
+    {
+      label: '✨ 特色體驗',
+      bg: '#ecfdf5', border: '#6ee7b7', text: '#047857',
+      tags: ['必去', '泡湯', '夜景', '體驗']
+    }
+  ];
+
   const CATEGORY_ART_BG = {
     '📸': 'linear-gradient(135deg, #dcfce7, #bbf7d0)',
     '🍽️': 'linear-gradient(135deg, #ffedd5, #fed7aa)',
@@ -193,6 +222,30 @@
     const wk = String(dateStr).match(/星期([日一二三四五六])/);
     const md = m ? `${m[1].padStart(2, '0')}/${m[2].padStart(2, '0')}` : String(dateStr).split(' ')[0];
     return wk ? `${md} (${wk[1]})` : md;
+  }
+
+  /**
+   * 查詢前置提示詞專屬柔和配色（自訂短詞採優雅紫藍配）
+   */
+  function getPrefixTagTone(tagStr) {
+    const clean = String(tagStr || '').trim();
+    for (const grp of PREFIX_TAG_GROUPS) {
+      if (grp.tags.includes(clean)) {
+        return { bg: grp.bg, border: grp.border, text: grp.text, isPreset: true };
+      }
+    }
+    return { bg: '#f5f3ff', border: '#c4b5fd', text: '#6d28d9', isPreset: false };
+  }
+
+  /**
+   * 風格 A：渲染柔和彩色微標籤（無設定時回傳空字串，絕不佔版面）
+   */
+  function renderPrefixTagHtml(tagStr, compact = false) {
+    const clean = String(tagStr || '').trim();
+    if (!clean) return '';
+    const tone = getPrefixTagTone(clean);
+    const cls = compact ? 'sip-prefix-tag sip-prefix-tag-sm' : 'sip-prefix-tag';
+    return `<span class="${cls}" style="background:${tone.bg};border-color:${tone.border};color:${tone.text};">${esc(clean)}</span>`;
   }
 
   /**
@@ -1513,6 +1566,86 @@
       .sip-spot-title.sip-imp { color: #e11d48; }
       .sip-spot-title.sip-tap { cursor: pointer; }
       .sip-spot-title.sip-tap:hover { color: #0284c7; }
+
+      /* 風格 A：景點前置提示詞彩色微標籤 */
+      .sip-prefix-tag {
+        display: inline-flex;
+        align-items: center;
+        padding: 1px 6px;
+        margin-right: 5px;
+        border-radius: 6px;
+        border: 1px solid;
+        font-size: 10.5px;
+        font-weight: 900;
+        line-height: 1.25;
+        vertical-align: 1px;
+        white-space: nowrap;
+      }
+      .sip-prefix-tag-sm {
+        padding: 0 5px;
+        margin-right: 4px;
+        font-size: 9.5px;
+        border-radius: 5px;
+        vertical-align: 0;
+      }
+
+      /* 編輯彈窗內：前置提示詞勾選器樣式 */
+      .sip-ptag-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+      }
+      .sip-ptag-clear {
+        border: 1px solid #cbd5e1;
+        background: #f8fafc;
+        color: #64748b;
+        border-radius: 999px;
+        padding: 2px 9px;
+        font-size: 10.5px;
+        font-weight: 900;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .sip-ptag-clear.sip-active {
+        background: #0f172a;
+        border-color: #0f172a;
+        color: #ffffff;
+      }
+      .sip-ptag-groups {
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+      }
+      .sip-ptag-glbl {
+        font-size: 10px;
+        font-weight: 800;
+        color: #94a3b8;
+        margin-bottom: 4px;
+      }
+      .sip-ptag-wrap {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 5px;
+      }
+      .sip-ptag-btn {
+        border: 1px solid;
+        border-radius: 999px;
+        padding: 3px 9px;
+        font-size: 11px;
+        font-weight: 900;
+        cursor: pointer;
+        white-space: nowrap;
+        transition: filter 0.12s ease;
+      }
+      .sip-ptag-btn:hover { filter: brightness(0.95); }
+      .sip-ptag-custom-row {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        padding-top: 7px;
+        border-top: 1px dashed #e2e8f0;
+      }
 
       /* 精巧附件膠囊列 */
       .sip-pills-row {
@@ -3222,7 +3355,7 @@
 
                 <div class="sip-spot-title ${item.isImportant ? 'sip-imp' : ''} ${isSingleDayEdit ? 'sip-tap' : ''}"
                      ${isSingleDayEdit ? `data-act="open-spot-edit" data-day="${dayIdx}" data-idx="${idx}"` : ''}>
-                  ${item.isImportant ? '<span style="font-size:12px;margin-right:2px;">⭐</span>' : ''}${esc(item.activity || '未命名行程')}
+                  ${renderPrefixTagHtml(item.prefixTag, false)}${item.isImportant ? '<span style="font-size:12px;margin-right:2px;">⭐</span>' : ''}${esc(item.activity || '未命名行程')}
                 </div>
 
                 ${pills.length > 0 ? `<div class="sip-pills-row">${pills.join('')}</div>` : ''}
@@ -3397,8 +3530,12 @@
     state.activeModal = 'spot-edit';
     state.modalDayIdx = dayIdx;
     state.modalItemIdx = itemIdx;
+    const origPrefix = String(item.prefixTag || '').trim();
+    const origPrefixTone = origPrefix ? getPrefixTagTone(origPrefix) : null;
     state.spotDraft = {
       activity: item.activity || '',
+      prefixTag: origPrefix,
+      customPrefixInput: (origPrefix && origPrefixTone && !origPrefixTone.isPreset) ? origPrefix : '',
       category: item.category || '🔵',
       origStartTime: item.startTime || '09:00',
       startTime: item.startTime || '09:00',
@@ -3435,6 +3572,8 @@
 
     const name = val('sip-f-name');
     if (name !== null) d.activity = name;
+    const cp = val('sip-f-ptag-custom');
+    if (cp !== null) d.customPrefixInput = cp;
     const st = val('sip-f-start');
     if (st !== null) d.startTime = st;
     const stay = val('sip-f-stay');
@@ -3493,13 +3632,49 @@
     `;
 
     const bodyHtml = `
-      <!-- 基本名稱與分類 -->
+      <!-- 基本名稱、前置提示詞與分類 -->
       <div class="sip-form-card">
         <div class="sip-field">
           <label>景點 / 餐廳 / 活動名稱</label>
           <input id="sip-f-name" type="text" class="sip-input" value="${esc(d.activity)}" placeholder="輸入行程名稱..." />
         </div>
-        <div class="sip-field">
+
+        <div class="sip-field" style="padding-top:4px;border-top:1px solid #f1f5f9;">
+          <div class="sip-ptag-head" style="margin-bottom:5px;">
+            <label style="margin:0;">🏷️ 前置提示詞（選填 · 本日摘要不顯示）</label>
+            <button type="button" class="sip-ptag-clear ${!d.prefixTag ? 'sip-active' : ''}" data-act="pick-prefix-tag" data-val="">
+              ${d.prefixTag ? '✕ 取消標籤' : '⚪ 無前綴'}
+            </button>
+          </div>
+          ${d.prefixTag ? `
+            <div style="font-size:11.5px;font-weight:800;color:#334155;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:6px 9px;margin-bottom:7px;">
+              <span style="font-size:10px;color:#64748b;margin-right:4px;">顯示預覽：</span>${renderPrefixTagHtml(d.prefixTag, false)}${esc(d.activity || '行程名稱')}
+            </div>
+          ` : ''}
+          <div class="sip-ptag-groups">
+            ${PREFIX_TAG_GROUPS.map(g => `
+              <div>
+                <div class="sip-ptag-glbl">${esc(g.label)}</div>
+                <div class="sip-ptag-wrap">
+                  ${g.tags.map(tg => {
+                    const active = d.prefixTag === tg;
+                    const btnStyle = active
+                      ? `background:${g.text};border-color:${g.text};color:#ffffff;box-shadow:0 2px 6px rgba(15,23,42,0.16);`
+                      : `background:${g.bg};border-color:${g.border};color:${g.text};`;
+                    return `<button type="button" class="sip-ptag-btn" data-act="pick-prefix-tag" data-val="${esc(tg)}" style="${btnStyle}">${active ? '✓ ' : ''}${esc(tg)}</button>`;
+                  }).join('')}
+                </div>
+              </div>
+            `).join('')}
+          </div>
+          <div class="sip-ptag-custom-row">
+            <input id="sip-f-ptag-custom" type="text" maxlength="8" class="sip-input" style="padding:5px 9px;font-size:12px;"
+                   value="${esc(d.customPrefixInput || '')}" placeholder="✍️ 或自訂短詞（例：賞櫻、領票、換匯...）" />
+            <button type="button" class="sip-tiny-btn" style="height:31px;background:#0f172a;border-color:#0f172a;color:#ffffff;" data-act="apply-custom-prefix">套用</button>
+          </div>
+        </div>
+
+        <div class="sip-field" style="padding-top:4px;border-top:1px solid #f1f5f9;">
           <label>分類圖示（一點即選）</label>
           <div class="sip-cat-grid">
             ${CATEGORIES.map(c => `
@@ -3681,6 +3856,9 @@
     }
 
     item.activity = String(d.activity || '').trim();
+    const rawPrefix = String(d.prefixTag || '').trim() || String(d.customPrefixInput || '').trim();
+    if (rawPrefix) item.prefixTag = rawPrefix;
+    else delete item.prefixTag;
     item.category = d.category || '🔵';
     item.stay = Math.max(0, Number(d.stay) || 0);
     item.isImportant = Boolean(d.isImportant);
@@ -4323,9 +4501,11 @@
       } else {
         items.forEach(it => {
           const cat = it.category && it.category !== '🔵' ? it.category : '📍';
+          const pfx = String(it.prefixTag || '').trim();
+          const pfxTxt = pfx ? `【${pfx}】` : '';
           const star = it.isImportant ? '⭐' : '';
           const bk = it.bookedInfo && it.bookedInfo !== false ? ` [✅${it.bookedInfo}]` : '';
-          lines.push(`  • ${it.startTime || '--:--'} ${cat} ${star}${it.activity || '未命名行程'}${bk}`);
+          lines.push(`  • ${it.startTime || '--:--'} ${cat} ${pfxTxt}${star}${it.activity || '未命名行程'}${bk}`);
         });
       }
       if (state.briefShowHotel && typeof vm.getHotelsForDay === 'function') {
@@ -4400,7 +4580,7 @@
                       <span class="sip-brief-time sip-tnum" style="color:${esc(pal.textAccent)};">${esc(it.startTime || '--:--')}</span>
                       <span class="sip-brief-cat">${cat}</span>
                       <span class="sip-brief-name ${it.isImportant ? 'sip-imp' : ''}">
-                        ${it.isImportant ? '⭐' : ''}${esc(it.activity || '未命名行程')}
+                        ${renderPrefixTagHtml(it.prefixTag, true)}${it.isImportant ? '⭐' : ''}${esc(it.activity || '未命名行程')}
                       </span>
                       ${hasBooked ? '<span class="sip-brief-booked">✅ 預約</span>' : ''}
                     </button>
@@ -4816,8 +4996,19 @@
       if (state.activeModal === 'spot-edit' && e.target?.id === 'sip-f-imgurl') {
         e.preventDefault();
         addDraftImageUrl();
+      } else if (state.activeModal === 'spot-edit' && e.target?.id === 'sip-f-ptag-custom') {
+        e.preventDefault();
+        applyCustomPrefixTag();
       }
     }
+  }
+
+  function applyCustomPrefixTag() {
+    if (!state.spotDraft) return;
+    syncSpotInputsToDraft();
+    const clean = String(state.spotDraft.customPrefixInput || '').trim();
+    state.spotDraft.prefixTag = clean;
+    renderSpotEditModal();
   }
 
   function addDraftImageUrl() {
@@ -4935,6 +5126,15 @@
       syncSpotInputsToDraft();
       state.spotDraft.category = el.getAttribute('data-val') || '🔵';
       renderSpotEditModal();
+    } else if (act === 'pick-prefix-tag' && state.spotDraft) {
+      syncSpotInputsToDraft();
+      const val = String(el.getAttribute('data-val') || '').trim();
+      // 點同一個已選提示詞可一鍵取消，並清空自訂輸入欄避免誤覆蓋
+      state.spotDraft.prefixTag = (state.spotDraft.prefixTag === val) ? '' : val;
+      state.spotDraft.customPrefixInput = '';
+      renderSpotEditModal();
+    } else if (act === 'apply-custom-prefix' && state.spotDraft) {
+      applyCustomPrefixTag();
     } else if (act === 'pick-stay' && state.spotDraft) {
       syncSpotInputsToDraft();
       state.spotDraft.stay = Number(el.getAttribute('data-val')) || 0;
