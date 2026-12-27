@@ -43,6 +43,15 @@
     { name: '其他', icon: '📄', color: '#64748b' }
   ];
 
+  // 與 itinerary-plugin.js 一致的風格 A 彩色前置提示詞色票
+  const PREFIX_TAG_GROUPS = [
+    { bg: '#fff7ed', border: '#fdba74', text: '#c2410c', tags: ['早餐', '午餐', '下午茶', '晚餐', '宵夜', '咖啡/甜點'] },
+    { bg: '#fdf2f8', border: '#f9a8d4', text: '#be185d', tags: ['購物', '伴手禮', '藥妝', '免稅'] },
+    { bg: '#eef2ff', border: '#a5b4fc', text: '#3730a3', tags: ['入住', '退房', '寄放行李'] },
+    { bg: '#f0f9ff', border: '#7dd3fc', text: '#0369a1', tags: ['搭機', '取車', '還車', '搭車/船'] },
+    { bg: '#ecfdf5', border: '#6ee7b7', text: '#047857', tags: ['必去', '泡湯', '夜景', '體驗'] }
+  ];
+
   const BUILTIN_PHRASES = {
     'ja-JP': {
       dining: [
@@ -315,6 +324,19 @@
     const h = Math.floor(m / 60);
     const rm = m % 60;
     return rm > 0 ? `${h}小時${rm}分` : `${h}小時`;
+  }
+
+  function renderPrefixTagHtml(tagStr) {
+    const clean = String(tagStr || '').trim();
+    if (!clean) return '';
+    let tone = { bg: '#f5f3ff', border: '#c4b5fd', text: '#6d28d9' };
+    for (const grp of PREFIX_TAG_GROUPS) {
+      if (grp.tags.includes(clean)) {
+        tone = grp;
+        break;
+      }
+    }
+    return `<span class="spot-prefix-tag" style="background:${tone.bg};border-color:${tone.border};color:${tone.text};">${esc(clean)}</span>`;
   }
 
   function getTransitMeta(method, customMethod) {
@@ -1570,7 +1592,7 @@
                     <div class="spot-top-flex">
                       <div class="spot-text-col">
                         <div class="spot-title ${item.isImportant ? 'important' : ''}">
-                          <span class="spot-cat">${esc(catIcon)}</span>${item.isImportant ? '<span class="spot-star">⭐</span>' : ''}${esc(title)}
+                          <span class="spot-cat">${esc(catIcon)}</span>${renderPrefixTagHtml(item.prefixTag)}${item.isImportant ? '<span class="spot-star">⭐</span>' : ''}${esc(title)}
                         </div>
                         ${pills.length > 0 ? `<div class="pills">${pills.join('')}</div>` : ''}
                         ${cleanMemo ? `<div class="spot-memo">${cleanMemo}</div>` : ''}
@@ -2749,6 +2771,18 @@
     .spot-title.important { color: #dc2626; }
     .spot-cat { margin-right: 4px; }
     .spot-star { font-size: 11px; margin-right: 2px; }
+    .spot-prefix-tag {
+      display: inline-block;
+      padding: 0.5px 5.5px;
+      margin-right: 4px;
+      border-radius: 5px;
+      border: 1px solid;
+      font-size: 9.5px;
+      font-weight: 900;
+      line-height: 1.3;
+      vertical-align: 1px;
+      white-space: nowrap;
+    }
     .pills {
       display: flex;
       flex-wrap: wrap;
