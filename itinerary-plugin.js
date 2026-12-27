@@ -131,13 +131,17 @@
     htmlPrevOverflow: '',
     nativeViewEl: null,
     nativeHeaderEl: null,
-    autoJumpedTripKey: ''
+    autoJumpedTripKey: '',
+    briefFilter: 'key',        // 'key' (重點精選) | 'strict' (僅重要/預約) | 'allNoTransit' (全部去交通)
+    briefShowHotel: true,      // 簡表每日底部是否顯示當晚住宿
+    briefDockTimer: null
   };
 
   let overlayRootEl = null;
   let toastEl = null;
   let modalHostEl = null;
   let lightboxHostEl = null;
+  let fallbackBriefBtnEl = null;
 
   // ==========================================================================
   // 2. 基礎工具與跨頁購物配對函式
@@ -154,6 +158,41 @@
 
   function genId(prefix = 'it_') {
     return prefix + Math.random().toString(36).slice(2, 11);
+  }
+
+  function copyText(text) {
+    const str = String(text || '').trim();
+    if (!str) return Promise.resolve(false);
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      return navigator.clipboard.writeText(str).then(() => true).catch(() => fallbackCopyText(str));
+    }
+    return Promise.resolve(fallbackCopyText(str));
+  }
+
+  function fallbackCopyText(str) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = str;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.top = '-9999px';
+      ta.style.left = '-9999px';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return ok;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function formatBriefShortDate(dateStr) {
+    if (!dateStr) return '';
+    const m = String(dateStr).match(/(\d{1,2})\/(\d{1,2})/);
+    const wk = String(dateStr).match(/星期([日一二三四五六])/);
+    const md = m ? `${m[1].padStart(2, '0')}/${m[2].padStart(2, '0')}` : String(dateStr).split(' ')[0];
+    return wk ? `${md} (${wk[1]})` : md;
   }
 
   /**
@@ -2229,8 +2268,238 @@
       #sip-inline-stage button.sip-backup-toggle { background-color: #fffbeb; }
       #sip-overlay-root button.sip-btn-save { background-image: linear-gradient(135deg, #0284c7, #2563eb); }
 
+      /* ====================================================================
+       * 🗓️ 左下角【簡表】工具列按鈕 ＆ 風格 A 精簡時間表彈窗樣式
+       * ==================================================================== */
+      .sip-dock-brief-btn {
+        background: rgba(56, 189, 248, 0.2) !important;
+        color: #bae6fd !important;
+        border: 1px solid rgba(56, 189, 248, 0.38) !important;
+      }
+      .sip-dock-brief-btn:hover {
+        background: rgba(56, 189, 248, 0.34) !important;
+      }
+      .sip-fallback-brief-btn {
+        position: fixed;
+        left: 14px;
+        bottom: 66px;
+        z-index: 455;
+        height: 38px;
+        padding: 0 13px;
+        border-radius: 999px;
+        border: 1px solid rgba(186, 230, 253, 0.35);
+        background: rgba(15, 23, 42, 0.92);
+        color: #bae6fd;
+        font-size: 12.5px;
+        font-weight: 900;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        box-shadow: 0 8px 22px rgba(15, 23, 42, 0.28);
+      }
+      .sip-fallback-brief-btn.sip-hidden { display: none !important; }
+
+      .sip-brief-copy-btn {
+        height: 30px;
+        padding: 0 11px;
+        border: none;
+        border-radius: 10px;
+        background: #fde047;
+        color: #0f172a;
+        font-size: 11.5px;
+        font-weight: 900;
+        cursor: pointer;
+        white-space: nowrap;
+        flex-shrink: 0;
+        box-shadow: 0 2px 8px rgba(15, 23, 42, 0.18);
+      }
+      .sip-brief-copy-btn:hover { background: #fef08a; }
+
+      .sip-brief-bar {
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 14px;
+        padding: 8px 10px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+      }
+      .sip-brief-pills {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        overflow-x: auto;
+        flex: 1;
+        min-width: 0;
+      }
+      .sip-brief-pill {
+        flex-shrink: 0;
+        border: 1.5px solid #e2e8f0;
+        background: #f8fafc;
+        color: #475569;
+        border-radius: 999px;
+        padding: 4px 10px;
+        font-size: 11px;
+        font-weight: 900;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .sip-brief-pill.sip-active {
+        background: #0f172a;
+        border-color: #0f172a;
+        color: #ffffff;
+      }
+      .sip-brief-hotel-toggle {
+        flex-shrink: 0;
+        border: 1.5px solid #e2e8f0;
+        background: #f8fafc;
+        color: #64748b;
+        border-radius: 999px;
+        padding: 4px 9px;
+        font-size: 11px;
+        font-weight: 900;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .sip-brief-hotel-toggle.sip-on {
+        background: #eef2ff;
+        border-color: #c7d2fe;
+        color: #3730a3;
+      }
+
+      .sip-brief-day {
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 16px;
+        overflow: hidden;
+        box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+      }
+      .sip-brief-day-head {
+        width: 100%;
+        border: none;
+        border-bottom: 1px solid;
+        padding: 8px 12px;
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        text-align: left;
+      }
+      .sip-brief-day-head-left {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        min-width: 0;
+      }
+      .sip-brief-day-badge {
+        color: #ffffff;
+        font-size: 11px;
+        font-weight: 900;
+        padding: 2px 8px;
+        border-radius: 7px;
+        white-space: nowrap;
+        flex-shrink: 0;
+      }
+      .sip-brief-day-date {
+        font-size: 12.5px;
+        font-weight: 900;
+        color: #1e293b;
+        white-space: nowrap;
+      }
+      .sip-brief-today-pill {
+        background: #ecfdf5;
+        color: #047857;
+        border: 1px solid #a7f3d0;
+        font-size: 10px;
+        font-weight: 900;
+        padding: 1px 6px;
+        border-radius: 999px;
+        white-space: nowrap;
+        flex-shrink: 0;
+      }
+      .sip-brief-jump-lbl {
+        font-size: 10.5px;
+        font-weight: 900;
+        white-space: nowrap;
+        flex-shrink: 0;
+      }
+
+      .sip-brief-list {
+        padding: 5px 10px;
+        display: flex;
+        flex-direction: column;
+      }
+      .sip-brief-row {
+        width: 100%;
+        border: none;
+        border-bottom: 1px solid #f1f5f9;
+        background: transparent;
+        padding: 6px 4px;
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        text-align: left;
+        border-radius: 8px;
+      }
+      .sip-brief-row:last-child { border-bottom: none; }
+      .sip-brief-row:hover { background: #f8fafc; }
+      .sip-brief-time {
+        width: 40px;
+        flex-shrink: 0;
+        font-size: 11.5px;
+        font-weight: 900;
+      }
+      .sip-brief-cat {
+        font-size: 13px;
+        line-height: 1;
+        flex-shrink: 0;
+      }
+      .sip-brief-name {
+        flex: 1;
+        min-width: 0;
+        font-size: 13px;
+        font-weight: 800;
+        color: #0f172a;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .sip-brief-name.sip-imp { color: #e11d48; }
+      .sip-brief-booked {
+        background: #ecfdf5;
+        color: #047857;
+        border: 1px solid #a7f3d0;
+        font-size: 9.5px;
+        font-weight: 900;
+        padding: 1px 6px;
+        border-radius: 6px;
+        white-space: nowrap;
+        flex-shrink: 0;
+      }
+      .sip-brief-hotel {
+        padding: 6px 12px;
+        background: #f8fafc;
+        border-top: 1px solid #f1f5f9;
+        font-size: 11px;
+        font-weight: 800;
+        color: #4338ca;
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        overflow: hidden;
+      }
+      .sip-brief-hotel span:last-child {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
       @media print {
-        #sip-compact-header, #sip-inline-stage, #sip-overlay-root { display: none !important; }
+        #sip-compact-header, #sip-inline-stage, #sip-overlay-root, #sip-btn-brief, .sip-fallback-brief-btn { display: none !important; }
       }
     `;
     document.head.appendChild(style);
@@ -2253,6 +2522,13 @@
     lightboxHostEl = document.createElement('div');
     lightboxHostEl.id = 'sip-lightbox-host';
 
+    fallbackBriefBtnEl = document.createElement('button');
+    fallbackBriefBtnEl.type = 'button';
+    fallbackBriefBtnEl.className = 'sip-fallback-brief-btn sip-hidden';
+    fallbackBriefBtnEl.innerHTML = '<span>🗓️</span><span>簡表</span>';
+    fallbackBriefBtnEl.addEventListener('click', openBriefItineraryModal);
+
+    overlayRootEl.appendChild(fallbackBriefBtnEl);
     overlayRootEl.appendChild(toastEl);
     overlayRootEl.appendChild(modalHostEl);
     overlayRootEl.appendChild(lightboxHostEl);
@@ -3975,6 +4251,218 @@
   }
 
   // ==========================================================================
+  // 11A. 🗓️ 左下角【簡表】按鈕掛載 ＆ 風格 A 精簡時間表彈窗（省去交通、只留重點）
+  // ==========================================================================
+  function syncBriefDockButton() {
+    const vm = state.vm;
+    const inTrip = Boolean(vm && vm.appState === 'TRIP');
+    const walletBtn = document.getElementById('svp-btn-wallet');
+    const routeBtn = document.getElementById('stp-btn-route');
+    const dockEl = walletBtn?.parentElement || routeBtn?.parentElement || document.querySelector('#stp-plugin-root .stp-dock');
+
+    if (dockEl) {
+      let briefBtn = document.getElementById('sip-btn-brief');
+      if (!briefBtn) {
+        briefBtn = document.createElement('button');
+        briefBtn.type = 'button';
+        briefBtn.id = 'sip-btn-brief';
+        briefBtn.className = 'stp-dock-btn sip-dock-brief-btn';
+        briefBtn.title = '開啟行程簡表（略去交通，一秒總覽重點行程）';
+        briefBtn.innerHTML = '<span>🗓️</span><span class="stp-btn-label">簡表</span>';
+        briefBtn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          openBriefItineraryModal();
+        });
+      }
+      // 優先排在「🎫 票夾」正後方，其次排在「🚆 動線」後方，維持左下角視覺順序一致
+      const anchor = walletBtn || routeBtn;
+      if (anchor && anchor.parentElement === dockEl) {
+        if (briefBtn.previousSibling !== anchor) {
+          dockEl.insertBefore(briefBtn, anchor.nextSibling);
+        }
+      } else if (!briefBtn.parentElement) {
+        dockEl.appendChild(briefBtn);
+      }
+      if (fallbackBriefBtnEl) fallbackBriefBtnEl.classList.add('sip-hidden');
+    } else if (fallbackBriefBtnEl) {
+      fallbackBriefBtnEl.classList.toggle('sip-hidden', !inTrip);
+    }
+  }
+
+  /**
+   * 篩選單日簡表項目：一律略去「🚗 交通」分類，並依目前選擇的精簡度過濾
+   */
+  function getBriefDayItems(day) {
+    const items = Array.isArray(day?.items) ? day.items.filter(Boolean) : [];
+    const nonTransit = items.filter(it => (it.category || '🔵') !== '🚗');
+
+    if (state.briefFilter === 'allNoTransit') {
+      return nonTransit;
+    }
+    if (state.briefFilter === 'strict') {
+      return nonTransit.filter(it => Boolean(it.isImportant || (it.bookedInfo && it.bookedInfo !== false)));
+    }
+    // 預設 'key'（重點精選）：保留「本日摘要 / ⭐ 重要 / ✅ 已預定」；若當天皆未標記則退回顯示全部非交通站避免空白
+    const picked = nonTransit.filter(it => Boolean(it.inSummary || it.isImportant || (it.bookedInfo && it.bookedInfo !== false)));
+    return picked.length > 0 ? picked : nonTransit;
+  }
+
+  function buildBriefCopyText() {
+    const vm = state.vm;
+    const td = vm?.tripData || {};
+    const itinerary = Array.isArray(td.itinerary) ? td.itinerary : [];
+    const lines = [`🗓️ ${td.tripName || '旅遊行程'}（簡略行程表）`, ''];
+
+    itinerary.forEach((day, idx) => {
+      const items = getBriefDayItems(day);
+      const shortDate = formatBriefShortDate(day?.dateStr || '');
+      lines.push(`【Day ${idx + 1}${shortDate ? ` · ${shortDate}` : ''}】`);
+      if (items.length === 0) {
+        lines.push('  （無重點行程）');
+      } else {
+        items.forEach(it => {
+          const cat = it.category && it.category !== '🔵' ? it.category : '📍';
+          const star = it.isImportant ? '⭐' : '';
+          const bk = it.bookedInfo && it.bookedInfo !== false ? ` [✅${it.bookedInfo}]` : '';
+          lines.push(`  • ${it.startTime || '--:--'} ${cat} ${star}${it.activity || '未命名行程'}${bk}`);
+        });
+      }
+      if (state.briefShowHotel && typeof vm.getHotelsForDay === 'function') {
+        const hotels = vm.getHotelsForDay(idx + 1) || [];
+        const hNames = hotels.map(h => h?.name).filter(Boolean).join('、');
+        if (hNames) lines.push(`  🏨 宿：${hNames}`);
+      }
+      lines.push('');
+    });
+
+    return lines.join('\n').trim();
+  }
+
+  function openBriefItineraryModal() {
+    const vm = state.vm;
+    if (!vm || vm.appState !== 'TRIP') return;
+    lockScroll(false);
+    state.activeModal = 'brief-itinerary';
+    renderBriefItineraryModal(true);
+  }
+
+  function renderBriefItineraryModal(resetScroll = false) {
+    if (!modalHostEl || state.activeModal !== 'brief-itinerary') return;
+    const vm = state.vm;
+    const td = vm?.tripData || {};
+    const itinerary = Array.isArray(td.itinerary) ? td.itinerary : [];
+    const todayIdx = getTodayDayIndex();
+
+    const filterOpts = [
+      { key: 'key', label: '✨ 重點精選', tip: '略去交通，優先留摘要／重要／預約站' },
+      { key: 'strict', label: '⭐ 僅重要/預約', tip: '只留星號紅字與已預定站點' },
+      { key: 'allNoTransit', label: '📍 全部(去交通)', tip: '顯示全部景點美食，不含純交通站' }
+    ];
+
+    let totalShown = 0;
+
+    const daysHtml = itinerary.length === 0
+      ? `<div class="sip-empty-day">尚未建立行程天數，請先於上方設定旅遊日期。</div>`
+      : itinerary.map((day, idx) => {
+          const dayColor = day?.themeColor || td.themeColor || '#0ea5e9';
+          const pal = buildDayPalette(dayColor);
+          const items = getBriefDayItems(day);
+          totalShown += items.length;
+          const shortDate = formatBriefShortDate(day?.dateStr || '');
+          const hotels = (state.briefShowHotel && typeof vm.getHotelsForDay === 'function')
+            ? (vm.getHotelsForDay(idx + 1) || [])
+            : [];
+          const hotelNames = hotels.map(h => h?.name).filter(Boolean).join('、');
+
+          return `
+            <div class="sip-brief-day">
+              <button type="button" class="sip-brief-day-head" data-act="brief-jump-day" data-day="${idx}"
+                      style="background:${pal.pillBg};border-bottom-color:${pal.pillBorder};">
+                <div class="sip-brief-day-head-left">
+                  <span class="sip-brief-day-badge" style="background:${esc(pal.textAccent)};">Day ${idx + 1}</span>
+                  <span class="sip-brief-day-date sip-tnum">${esc(shortDate || day?.dateStr || '')}</span>
+                  ${idx === todayIdx ? '<span class="sip-brief-today-pill">📍 今日</span>' : ''}
+                </div>
+                <span class="sip-brief-jump-lbl" style="color:${esc(pal.textAccent)};">跳至該天 ➔</span>
+              </button>
+
+              <div class="sip-brief-list">
+                ${items.length === 0 ? `
+                  <div style="text-align:center;padding:8px 4px;font-size:11.5px;font-weight:700;color:#94a3b8;">
+                    ${state.briefFilter === 'strict' ? '此天無標記「⭐ 重要」或「✅ 預約」的站點' : '當日尚無安排重點行程'}
+                  </div>
+                ` : items.map(it => {
+                  const cat = it.category && it.category !== '🔵' ? it.category : '📍';
+                  const hasBooked = Boolean(it.bookedInfo && it.bookedInfo !== false);
+                  return `
+                    <button type="button" class="sip-brief-row" data-act="brief-jump-day" data-day="${idx}">
+                      <span class="sip-brief-time sip-tnum" style="color:${esc(pal.textAccent)};">${esc(it.startTime || '--:--')}</span>
+                      <span class="sip-brief-cat">${cat}</span>
+                      <span class="sip-brief-name ${it.isImportant ? 'sip-imp' : ''}">
+                        ${it.isImportant ? '⭐' : ''}${esc(it.activity || '未命名行程')}
+                      </span>
+                      ${hasBooked ? '<span class="sip-brief-booked">✅ 預約</span>' : ''}
+                    </button>
+                  `;
+                }).join('')}
+              </div>
+
+              ${hotelNames ? `
+                <div class="sip-brief-hotel">
+                  <span>🏨</span><span>${esc(hotelNames)}</span>
+                </div>
+              ` : ''}
+            </div>
+          `;
+        }).join('');
+
+    const headHtml = `
+      <div style="min-width:0;">
+        <h3 class="sip-modal-title">🗓️ 行程簡表總覽</h3>
+        <div style="font-size:10.5px;font-weight:700;color:#bae6fd;margin-top:2px;">已略去交通移動 · 點任一天立即跳轉</div>
+      </div>
+      <div style="display:flex;align-items:center;gap:7px;flex-shrink:0;">
+        <button type="button" class="sip-brief-copy-btn" data-act="brief-copy" title="一鍵複製純文字簡表貼 LINE">📋 複製</button>
+        <button type="button" class="sip-modal-close" data-act="close-modal">✕</button>
+      </div>
+    `;
+
+    const bodyHtml = `
+      <div class="sip-brief-bar">
+        <div class="sip-brief-pills sip-no-scroll">
+          ${filterOpts.map(opt => `
+            <button type="button" class="sip-brief-pill ${state.briefFilter === opt.key ? 'sip-active' : ''}"
+                    data-act="brief-filter" data-val="${esc(opt.key)}" title="${esc(opt.tip)}">
+              ${esc(opt.label)}
+            </button>
+          `).join('')}
+        </div>
+        <button type="button" class="sip-brief-hotel-toggle ${state.briefShowHotel ? 'sip-on' : ''}"
+                data-act="brief-toggle-hotel" title="顯示或隱藏每天住宿飯店">
+          🏨 宿
+        </button>
+      </div>
+      ${daysHtml}
+    `;
+
+    const footHtml = `
+      <span class="sip-tnum" style="font-size:11.5px;font-weight:800;color:#64748b;">共 ${itinerary.length} 天 · 顯示 ${totalShown} 項重點</span>
+      <button type="button" class="sip-btn-cancel" data-act="close-modal">關閉</button>
+    `;
+
+    mountOrUpdateModal({
+      key: 'brief-itinerary',
+      maxWidth: '460px',
+      headStyle: 'background:linear-gradient(135deg,#0c4a6e 0%,#0284c7 100%);',
+      headHtml,
+      bodyHtml,
+      footHtml,
+      resetScroll
+    });
+  }
+
+  // ==========================================================================
   // 11B. 🔒 專屬全螢幕滑動大圖燈箱（背景鎖死 ＋ 顯眼關閉按鈕 ＋ 左右滑動 ＋ 雙指縮放 ＋ ⭐ 首圖）
   // ==========================================================================
   function openSpotLightbox(dayIdx, itemIdx, startIndex = 0, fromDraft = false) {
@@ -4594,6 +5082,25 @@
       } else {
         doSwap();
       }
+    } else if (act === 'brief-filter') {
+      state.briefFilter = el.getAttribute('data-val') || 'key';
+      renderBriefItineraryModal(false);
+    } else if (act === 'brief-toggle-hotel') {
+      state.briefShowHotel = !state.briefShowHotel;
+      renderBriefItineraryModal(false);
+    } else if (act === 'brief-copy') {
+      copyText(buildBriefCopyText()).then(ok => {
+        if (ok) showToast('📋 已複製行程簡表，可直接貼到 LINE！');
+      });
+    } else if (act === 'brief-jump-day') {
+      if (!isNaN(dayIdx)) {
+        closeModal();
+        if (typeof vm.switchTab === 'function') vm.switchTab('行程');
+        else vm.currentView = '行程';
+        vm.activeDayTab = dayIdx;
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        showToast(`⚡ 已跳轉至 Day ${dayIdx + 1}`);
+      }
     } else if (act === 'close-modal') {
       closeModal();
     }
@@ -4646,19 +5153,12 @@
 
     // 使用 flush: 'post' 確保切分頁與切天數瞬間零閃爍
     if (typeof vm.$watch === 'function') {
-      vm.$watch(
-        () => Boolean(vm.confirmDialog?.show || vm.alertDialog?.show),
-        (dialogOpen) => {
-          // 若於確認視窗點「取消」且編輯彈窗仍開著，補回背景捲動鎖定
-          if (!dialogOpen && state.activeModal) {
-            document.body.style.overflow = 'hidden';
-            document.documentElement.style.overflow = 'hidden';
-          }
-        },
-        { flush: 'post' }
-      );
-      vm.$watch(() => vm.appState, () => {
+      vm.$watch(() => vm.appState, (appState) => {
+        if (appState !== 'TRIP' && state.activeModal === 'brief-itinerary') {
+          closeModal();
+        }
         tryAutoSelectToday();
+        syncBriefDockButton();
         scheduleRender(true);
       }, { flush: 'post' });
       vm.$watch(() => vm.currentTripId, () => {
@@ -4668,7 +5168,7 @@
       vm.$watch(() => vm.currentView, (view) => {
         if (view !== '行程') {
           closeLightbox();
-          closeModal();
+          if (state.activeModal && state.activeModal !== 'brief-itinerary') closeModal();
         }
         scheduleRender(true);
       }, { flush: 'post' });
@@ -4681,12 +5181,20 @@
         if (!editing) {
           state.proMode = true;
           state.settingsOpen = false;
-          if (state.activeModal && state.activeModal !== 'transit-view') closeModal();
+          if (state.activeModal && state.activeModal !== 'transit-view' && state.activeModal !== 'brief-itinerary') {
+            closeModal();
+          }
         }
         scheduleRender(true);
       }, { flush: 'post' });
-      vm.$watch(() => vm.tripData?.itinerary, () => scheduleRender(false), { deep: true, flush: 'post' });
-      vm.$watch(() => vm.tripData?.accommodations, () => scheduleRender(false), { deep: true, flush: 'post' });
+      vm.$watch(() => vm.tripData?.itinerary, () => {
+        scheduleRender(false);
+        if (state.activeModal === 'brief-itinerary') renderBriefItineraryModal(false);
+      }, { deep: true, flush: 'post' });
+      vm.$watch(() => vm.tripData?.accommodations, () => {
+        scheduleRender(false);
+        if (state.activeModal === 'brief-itinerary') renderBriefItineraryModal(false);
+      }, { deep: true, flush: 'post' });
       vm.$watch(() => vm.tripData?.transports, () => scheduleRender(false), { deep: true, flush: 'post' });
       vm.$watch(() => vm.tripData?.shoppingList, () => scheduleRender(false), { deep: true, flush: 'post' });
       vm.$watch(() => vm.tripData?.themeColor, () => scheduleRender(false), { flush: 'post' });
@@ -4713,6 +5221,17 @@
     }
     tryAutoSelectToday();
     scheduleRender(true);
+
+    // 確保左下角「🗓️ 簡表」按鈕在 travel-plugin.js 與 wallet-plugin.js 載入後精準排在「🎫 票夾」旁邊
+    syncBriefDockButton();
+    let briefChecks = 0;
+    state.briefDockTimer = setInterval(() => {
+      briefChecks += 1;
+      syncBriefDockButton();
+      if ((document.getElementById('sip-btn-brief') && document.getElementById('svp-btn-wallet')) || briefChecks > 60) {
+        clearInterval(state.briefDockTimer);
+      }
+    }, 150);
   }
 
   function bootstrap() {
