@@ -49,30 +49,45 @@
 
   const BACKUP_TAGS = ['☔ 雨天備案', '🍽️ 候補美食', '💡 口袋景點', '🛍️ 順路逛逛'];
 
-  // 風格 A：5 大類旅遊前置提示詞庫（自動依性質配柔和識別色，不寫入景點名稱本體）
+  // 風格 A：6 種護眼粉彩微標籤色票（供「⭐ 我的常用標籤」自由挑選）
+  const PREFIX_COLOR_PALETTES = [
+    { key: 'sky',    name: '天空藍', bg: '#f0f9ff', border: '#7dd3fc', text: '#0369a1' },
+    { key: 'indigo', name: '夜空靛', bg: '#eef2ff', border: '#a5b4fc', text: '#3730a3' },
+    { key: 'orange', name: '暖陽橘', bg: '#fff7ed', border: '#fdba74', text: '#c2410c' },
+    { key: 'pink',   name: '櫻花粉', bg: '#fdf2f8', border: '#f9a8d4', text: '#be185d' },
+    { key: 'green',  name: '抹茶綠', bg: '#ecfdf5', border: '#6ee7b7', text: '#047857' },
+    { key: 'purple', name: '薰衣草', bg: '#f5f3ff', border: '#c4b5fd', text: '#6d28d9' }
+  ];
+
+  // 風格 A：5 大類旅遊前置提示詞庫（已補齊停車場、加油/充電、休息站、住宿、超市）
   const PREFIX_TAG_GROUPS = [
     {
+      label: '🚗 交通自駕',
+      colorKey: 'sky',
+      bg: '#f0f9ff', border: '#7dd3fc', text: '#0369a1',
+      tags: ['停車場', '搭機', '取車', '還車', '加油/充電', '休息站', '搭車/船']
+    },
+    {
+      label: '🏨 住宿行李',
+      colorKey: 'indigo',
+      bg: '#eef2ff', border: '#a5b4fc', text: '#3730a3',
+      tags: ['住宿', '入住', '退房', '寄放行李']
+    },
+    {
       label: '🍽️ 餐飲美食',
+      colorKey: 'orange',
       bg: '#fff7ed', border: '#fdba74', text: '#c2410c',
       tags: ['早餐', '午餐', '下午茶', '晚餐', '宵夜', '咖啡/甜點']
     },
     {
       label: '🛍️ 購物採買',
+      colorKey: 'pink',
       bg: '#fdf2f8', border: '#f9a8d4', text: '#be185d',
-      tags: ['購物', '伴手禮', '藥妝', '免稅']
-    },
-    {
-      label: '🏨 住宿行李',
-      bg: '#eef2ff', border: '#a5b4fc', text: '#3730a3',
-      tags: ['入住', '退房', '寄放行李']
-    },
-    {
-      label: '🚗 交通租車',
-      bg: '#f0f9ff', border: '#7dd3fc', text: '#0369a1',
-      tags: ['搭機', '取車', '還車', '搭車/船']
+      tags: ['購物', '超市', '伴手禮', '藥妝', '免稅']
     },
     {
       label: '✨ 特色體驗',
+      colorKey: 'green',
       bg: '#ecfdf5', border: '#6ee7b7', text: '#047857',
       tags: ['必去', '泡湯', '夜景', '體驗']
     }
@@ -225,16 +240,34 @@
   }
 
   /**
-   * 查詢前置提示詞專屬柔和配色（自訂短詞採優雅紫藍配）
+   * 讀取行程雲端儲存的「⭐ 我的常用標籤」清單
+   */
+  function getCustomPrefixTags() {
+    const raw = state.vm?.tripData?.customPrefixTags;
+    if (!Array.isArray(raw)) return [];
+    return raw.filter(item => item && String(item.text || '').trim());
+  }
+
+  function getPrefixPaletteByKey(key) {
+    return PREFIX_COLOR_PALETTES.find(p => p.key === key) || PREFIX_COLOR_PALETTES[5];
+  }
+
+  /**
+   * 查詢前置提示詞專屬柔和配色（先查自訂常用庫，再查內建庫，保底優雅紫藍）
    */
   function getPrefixTagTone(tagStr) {
     const clean = String(tagStr || '').trim();
+    const customHit = getCustomPrefixTags().find(c => String(c.text || '').trim() === clean);
+    if (customHit) {
+      const pal = getPrefixPaletteByKey(customHit.colorKey);
+      return { bg: pal.bg, border: pal.border, text: pal.text, isPreset: false, isCustomSaved: true };
+    }
     for (const grp of PREFIX_TAG_GROUPS) {
       if (grp.tags.includes(clean)) {
-        return { bg: grp.bg, border: grp.border, text: grp.text, isPreset: true };
+        return { bg: grp.bg, border: grp.border, text: grp.text, isPreset: true, isCustomSaved: false };
       }
     }
-    return { bg: '#f5f3ff', border: '#c4b5fd', text: '#6d28d9', isPreset: false };
+    return { bg: '#f5f3ff', border: '#c4b5fd', text: '#6d28d9', isPreset: false, isCustomSaved: false };
   }
 
   /**
@@ -1645,6 +1678,72 @@
         gap: 5px;
         padding-top: 7px;
         border-top: 1px dashed #e2e8f0;
+      }
+      .sip-ptag-custom-box {
+        background: #faf5ff;
+        border: 1.5px solid #ddd6fe;
+        border-radius: 12px;
+        padding: 9px 10px;
+        margin-bottom: 8px;
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+      }
+      .sip-ptag-saved-chip {
+        display: inline-flex;
+        align-items: center;
+        border: 1px solid;
+        border-radius: 999px;
+        overflow: hidden;
+      }
+      .sip-ptag-saved-pick {
+        border: none;
+        background: transparent;
+        color: inherit;
+        padding: 3px 6px 3px 9px;
+        font-size: 11px;
+        font-weight: 900;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .sip-ptag-saved-del {
+        border: none;
+        background: transparent;
+        color: inherit;
+        padding: 3px 7px 3px 2px;
+        font-size: 10px;
+        font-weight: 900;
+        opacity: 0.65;
+        cursor: pointer;
+      }
+      .sip-ptag-saved-del:hover { opacity: 1; }
+      .sip-ptag-color-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        padding-top: 6px;
+        border-top: 1px dashed #ddd6fe;
+      }
+      .sip-ptag-swatches {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .sip-ptag-swatch {
+        width: 19px;
+        height: 19px;
+        border-radius: 999px;
+        border: 2px solid #ffffff;
+        box-shadow: 0 1px 3px rgba(15, 23, 42, 0.22);
+        cursor: pointer;
+        padding: 0;
+        transition: transform 0.12s ease;
+      }
+      .sip-ptag-swatch.sip-sel {
+        transform: scale(1.22);
+        border-color: #0f172a;
+        box-shadow: 0 0 0 2px #cbd5e1;
       }
 
       /* 精巧附件膠囊列 */
@@ -3535,7 +3634,8 @@
     state.spotDraft = {
       activity: item.activity || '',
       prefixTag: origPrefix,
-      customPrefixInput: (origPrefix && origPrefixTone && !origPrefixTone.isPreset) ? origPrefix : '',
+      customPrefixInput: (origPrefix && origPrefixTone && !origPrefixTone.isPreset && !origPrefixTone.isCustomSaved) ? origPrefix : '',
+      customPrefixColorKey: 'purple',
       category: item.category || '🔵',
       origStartTime: item.startTime || '09:00',
       startTime: item.startTime || '09:00',
@@ -3651,6 +3751,48 @@
               <span style="font-size:10px;color:#64748b;margin-right:4px;">顯示預覽：</span>${renderPrefixTagHtml(d.prefixTag, false)}${esc(d.activity || '行程名稱')}
             </div>
           ` : ''}
+
+          <!-- ⭐ 我的常用標籤（可隨時新增並選色，存雲端重複使用） -->
+          <div class="sip-ptag-custom-box">
+            <div class="sip-ptag-head">
+              <span style="font-size:11px;font-weight:900;color:#5b21b6;">⭐ 我的常用標籤（自動存雲端重複用）</span>
+              <span style="font-size:10px;font-weight:800;color:#7c3aed;">${getCustomPrefixTags().length} 個</span>
+            </div>
+            ${getCustomPrefixTags().length > 0 ? `
+              <div class="sip-ptag-wrap">
+                ${getCustomPrefixTags().map((ct, cIdx) => {
+                  const pal = getPrefixPaletteByKey(ct.colorKey);
+                  const active = d.prefixTag === ct.text;
+                  const chipStyle = active
+                    ? `background:${pal.text};border-color:${pal.text};color:#ffffff;box-shadow:0 2px 6px rgba(15,23,42,0.16);`
+                    : `background:${pal.bg};border-color:${pal.border};color:${pal.text};`;
+                  return `
+                    <span class="sip-ptag-saved-chip" style="${chipStyle}">
+                      <button type="button" class="sip-ptag-saved-pick" data-act="pick-prefix-tag" data-val="${esc(ct.text)}">${active ? '✓ ' : ''}${esc(ct.text)}</button>
+                      <button type="button" class="sip-ptag-saved-del" data-act="del-custom-prefix-tag" data-cidx="${cIdx}" title="從常用移除">✕</button>
+                    </span>
+                  `;
+                }).join('')}
+              </div>
+            ` : `<div style="font-size:10.5px;font-weight:700;color:#94a3b8;">想到任何新詞（例：集合、換匯、賞雪），在下方輸入就能存成常用按鈕！</div>`}
+
+            <div class="sip-ptag-color-row">
+              <span style="font-size:10.5px;font-weight:800;color:#64748b;">挑選標籤顏色：</span>
+              <div class="sip-ptag-swatches">
+                ${PREFIX_COLOR_PALETTES.map(p => `
+                  <button type="button" class="sip-ptag-swatch ${(d.customPrefixColorKey || 'purple') === p.key ? 'sip-sel' : ''}"
+                          data-act="pick-prefix-color" data-ckey="${esc(p.key)}" title="${esc(p.name)}"
+                          style="background:${p.text};"></button>
+                `).join('')}
+              </div>
+            </div>
+            <div style="display:flex;align-items:center;gap:5px;">
+              <input id="sip-f-ptag-custom" type="text" maxlength="8" class="sip-input" style="padding:5px 9px;font-size:12px;"
+                     value="${esc(d.customPrefixInput || '')}" placeholder="輸入新標籤（例：集合、領票、換匯...）" />
+              <button type="button" class="sip-tiny-btn" style="height:31px;background:#6d28d9;border-color:#6d28d9;color:#ffffff;" data-act="add-custom-prefix-tag">＋ 加入常用</button>
+            </div>
+          </div>
+
           <div class="sip-ptag-groups">
             ${PREFIX_TAG_GROUPS.map(g => `
               <div>
@@ -3666,11 +3808,6 @@
                 </div>
               </div>
             `).join('')}
-          </div>
-          <div class="sip-ptag-custom-row">
-            <input id="sip-f-ptag-custom" type="text" maxlength="8" class="sip-input" style="padding:5px 9px;font-size:12px;"
-                   value="${esc(d.customPrefixInput || '')}" placeholder="✍️ 或自訂短詞（例：賞櫻、領票、換匯...）" />
-            <button type="button" class="sip-tiny-btn" style="height:31px;background:#0f172a;border-color:#0f172a;color:#ffffff;" data-act="apply-custom-prefix">套用</button>
           </div>
         </div>
 
@@ -4998,17 +5135,33 @@
         addDraftImageUrl();
       } else if (state.activeModal === 'spot-edit' && e.target?.id === 'sip-f-ptag-custom') {
         e.preventDefault();
-        applyCustomPrefixTag();
+        addCustomPrefixTag();
       }
     }
   }
 
-  function applyCustomPrefixTag() {
-    if (!state.spotDraft) return;
+  function addCustomPrefixTag() {
+    const vm = state.vm;
+    if (!state.spotDraft || !vm?.tripData) return;
     syncSpotInputsToDraft();
     const clean = String(state.spotDraft.customPrefixInput || '').trim();
+    if (!clean) {
+      showToast('⚠️ 請先輸入要新增的標籤文字');
+      return;
+    }
+    const colorKey = state.spotDraft.customPrefixColorKey || 'purple';
+    if (!Array.isArray(vm.tripData.customPrefixTags)) vm.tripData.customPrefixTags = [];
+    const existing = vm.tripData.customPrefixTags.find(c => c && String(c.text || '').trim() === clean);
+    if (existing) {
+      existing.colorKey = colorKey;
+    } else {
+      vm.tripData.customPrefixTags.unshift({ text: clean, colorKey });
+    }
     state.spotDraft.prefixTag = clean;
+    state.spotDraft.customPrefixInput = '';
     renderSpotEditModal();
+    scheduleRender(false);
+    showToast(`⭐ 已加入常用標籤「${clean}」並套用`);
   }
 
   function addDraftImageUrl() {
@@ -5133,8 +5286,25 @@
       state.spotDraft.prefixTag = (state.spotDraft.prefixTag === val) ? '' : val;
       state.spotDraft.customPrefixInput = '';
       renderSpotEditModal();
-    } else if (act === 'apply-custom-prefix' && state.spotDraft) {
-      applyCustomPrefixTag();
+    } else if (act === 'pick-prefix-color' && state.spotDraft) {
+      syncSpotInputsToDraft();
+      state.spotDraft.customPrefixColorKey = el.getAttribute('data-ckey') || 'purple';
+      renderSpotEditModal();
+    } else if (act === 'add-custom-prefix-tag' && state.spotDraft) {
+      addCustomPrefixTag();
+    } else if (act === 'del-custom-prefix-tag' && state.spotDraft && vm.isEditor) {
+      syncSpotInputsToDraft();
+      const cIdx = Number(el.getAttribute('data-cidx'));
+      const list = vm.tripData?.customPrefixTags;
+      if (Array.isArray(list) && !isNaN(cIdx) && list[cIdx]) {
+        const removed = list.splice(cIdx, 1)[0];
+        if (removed && state.spotDraft.prefixTag === removed.text) {
+          state.spotDraft.prefixTag = '';
+        }
+        renderSpotEditModal();
+        scheduleRender(false);
+        showToast(`🗑️ 已移除常用標籤「${removed?.text || ''}」`);
+      }
     } else if (act === 'pick-stay' && state.spotDraft) {
       syncSpotInputsToDraft();
       state.spotDraft.stay = Number(el.getAttribute('data-val')) || 0;
@@ -5388,6 +5558,10 @@
         scheduleRender(true);
       }, { flush: 'post' });
       vm.$watch(() => vm.tripData?.itinerary, () => {
+        scheduleRender(false);
+        if (state.activeModal === 'brief-itinerary') renderBriefItineraryModal(false);
+      }, { deep: true, flush: 'post' });
+      vm.$watch(() => vm.tripData?.customPrefixTags, () => {
         scheduleRender(false);
         if (state.activeModal === 'brief-itinerary') renderBriefItineraryModal(false);
       }, { deep: true, flush: 'post' });
