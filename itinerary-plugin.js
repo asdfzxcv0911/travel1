@@ -158,18 +158,40 @@
 
   /**
    * 方案 A（日系粉彩手帳風）智慧調色引擎：
-   * 將每日專屬色自動調和為柔和漸層、8% 馬卡龍淡彩底紙、卡片微陰影與高對比文字色
+   * 安全解析 3/6/8 碼 Hex 或 rgb(...)，並一律轉為標準 rgb() 避免漸層失效導致白字隱形；
+   * 若選到過淺的顏色，自動加重深色調和，確保日頭卡白字永遠高對比清晰。
    */
-  function hexToRgb(hex) {
-    const clean = String(hex || '#0ea5e9').replace('#', '').trim();
-    const full = clean.length === 3 ? clean.split('').map(c => c + c).join('') : clean;
-    const num = parseInt(full, 16);
+  function hexToRgb(colorStr) {
+    const raw = String(colorStr || '').trim();
+    if (!raw) return { r: 14, g: 165, b: 233 };
+
+    const rgbM = raw.match(/^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})/i);
+    if (rgbM) {
+      return {
+        r: Math.min(255, Math.max(0, Number(rgbM[1]))),
+        g: Math.min(255, Math.max(0, Number(rgbM[2]))),
+        b: Math.min(255, Math.max(0, Number(rgbM[3])))
+      };
+    }
+
+    const clean = raw.replace('#', '');
+    let hex6 = '';
+    if (/^[0-9a-f]{3}$/i.test(clean)) {
+      hex6 = clean.split('').map(c => c + c).join('');
+    } else if (/^[0-9a-f]{6}$/i.test(clean)) {
+      hex6 = clean;
+    } else if (/^[0-9a-f]{8}$/i.test(clean)) {
+      hex6 = clean.slice(0, 6);
+    } else {
+      return { r: 14, g: 165, b: 233 };
+    }
+    const num = parseInt(hex6, 16);
     if (isNaN(num)) return { r: 14, g: 165, b: 233 };
     return { r: (num >> 16) & 255, g: (num >> 8) & 255, b: num & 255 };
   }
 
-  function hexRgba(hex, alpha) {
-    const { r, g, b } = hexToRgb(hex);
+  function hexRgba(colorStr, alpha) {
+    const { r, g, b } = hexToRgb(colorStr);
     return `rgba(${r}, ${g}, ${b}, ${alpha})`;
   }
 
@@ -180,25 +202,28 @@
     return `rgb(${r}, ${g}, ${b})`;
   }
 
-  function buildDayPalette(hex) {
-    const rgb = hexToRgb(hex);
+  function buildDayPalette(colorStr) {
+    const rgb = hexToRgb(colorStr);
+    const baseRgb = `rgb(${rgb.r}, ${rgb.g}, ${rgb.b})`;
     const lum = (0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b) / 255;
-    // 若使用者選到過亮的顏色（如淡黃），自動適度加深以維持白字與卡面文字的高對比可讀性
-    const dark = mixRgb(rgb, { r: 15, g: 23, b: 42 }, lum > 0.7 ? 0.42 : 0.24);
-    const mid = lum > 0.7 ? mixRgb(rgb, { r: 15, g: 23, b: 42 }, 0.22) : hex;
-    const light = lum > 0.7 ? hex : mixRgb(rgb, { r: 255, g: 255, b: 255 }, 0.16);
-    const textAccent = lum > 0.68 ? mixRgb(rgb, { r: 15, g: 23, b: 42 }, 0.34) : hex;
+    const isLight = lum > 0.62;
+    // 淺色系（如淡黃、淡粉、純白）自動加重對比，確保漸層日頭卡與白字絕不淡化隱形
+    const dark = mixRgb(rgb, { r: 15, g: 23, b: 42 }, isLight ? 0.54 : 0.24);
+    const mid = isLight ? mixRgb(rgb, { r: 15, g: 23, b: 42 }, 0.4) : baseRgb;
+    const light = isLight ? mixRgb(rgb, { r: 15, g: 23, b: 42 }, 0.26) : mixRgb(rgb, { r: 255, g: 255, b: 255 }, 0.14);
+    const textAccent = isLight ? mixRgb(rgb, { r: 15, g: 23, b: 42 }, 0.44) : baseRgb;
     return {
-      base: hex,
+      base: baseRgb,
+      fallbackBg: mid,
       textAccent,
       grad: `linear-gradient(135deg, ${dark} 0%, ${mid} 58%, ${light} 100%)`,
-      washBg: hexRgba(hex, 0.08),
-      washBorder: hexRgba(hex, 0.24),
-      cardBorder: hexRgba(hex, 0.28),
-      cardShadow: `0 3px 12px ${hexRgba(hex, 0.09)}`,
-      pillBg: hexRgba(hex, 0.12),
-      pillBorder: hexRgba(hex, 0.3),
-      heroShadow: `0 6px 18px ${hexRgba(hex, 0.18)}`
+      washBg: hexRgba(colorStr, 0.08),
+      washBorder: hexRgba(colorStr, 0.24),
+      cardBorder: hexRgba(colorStr, 0.28),
+      cardShadow: `0 3px 12px ${hexRgba(colorStr, 0.09)}`,
+      pillBg: hexRgba(colorStr, 0.12),
+      pillBorder: hexRgba(colorStr, 0.3),
+      heroShadow: `0 6px 18px ${hexRgba(colorStr, 0.18)}`
     };
   }
 
@@ -461,10 +486,13 @@
     const todayIdx = getTodayDayIndex();
     if (todayIdx >= 0 && vm.currentView === '行程' && vm.activeDayTab === 'overview') {
       vm.activeDayTab = todayIdx;
+      // 僅水平置中 Day 切換條，避免呼叫 scrollIntoView 誤捲垂直主畫面
       requestAnimationFrame(() => {
-        const activeBtn = document.querySelector('#sip-hdr-days-scroll .sip-hdr-day-pill.sip-active');
-        if (activeBtn && typeof activeBtn.scrollIntoView === 'function') {
-          activeBtn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+        const scrollBox = document.getElementById('sip-hdr-days-scroll');
+        const activeBtn = scrollBox ? scrollBox.querySelector('.sip-hdr-day-pill.sip-active') : null;
+        if (scrollBox && activeBtn) {
+          const targetLeft = activeBtn.offsetLeft - (scrollBox.clientWidth / 2) + (activeBtn.clientWidth / 2);
+          scrollBox.scrollLeft = Math.max(0, targetLeft);
         }
       });
     }
@@ -507,8 +535,13 @@
         -webkit-tap-highlight-color: transparent;
       }
 
-      /* 方案 A：緊湊型上半部 Header */
+      /* 方案 A：緊湊型上半部 Header（鎖定顯影與不透明白底，避免受外層濾鏡或樣式淡化） */
       #sip-compact-header {
+        display: block !important;
+        opacity: 1 !important;
+        visibility: visible !important;
+        position: relative;
+        z-index: 5;
         width: 100%;
         background: #ffffff;
       }
@@ -808,10 +841,10 @@
       @media (min-width: 640px) {
         .sip-day-section { padding: 12px; border-radius: 24px; }
       }
-
-      /* 🗂️ 三合一緊湊漸層日頭卡（方案 A） */
+      /* 🗂️ 三合一緊湊漸層日頭卡（方案 A，附帶實體保底底色防漸層失效） */
       .sip-day-hero {
         position: relative;
+        background-color: #0284c7;
         color: #ffffff;
         border: none;
         border-radius: 18px;
@@ -2184,6 +2217,18 @@
         transform: translateX(-50%) translateY(0);
       }
 
+      /* 提高按鈕選擇器權重，防止 Tailwind CDN 動態重註 [type="button"] 蓋成透明淡化 */
+      #sip-compact-header button.sip-hdr-weather { background-color: #f0f9ff; }
+      #sip-compact-header button.sip-hdr-comp { background-color: #fdf2f8; }
+      #sip-compact-header button.sip-hdr-sos { background-color: #fff1f2; }
+      #sip-inline-stage .sip-day-hero button.sip-meta-chip { background-color: rgba(255, 255, 255, 0.2); }
+      #sip-inline-stage .sip-day-hero button.sip-tiny-btn { background-color: rgba(255, 255, 255, 0.22); }
+      #sip-inline-stage button.sip-edit-pill { background-color: #f0f9ff; }
+      #sip-inline-stage button.sip-move-btn { background-color: #f1f5f9; }
+      #sip-inline-stage button.sip-add-spot-btn { background-color: #f0f9ff; }
+      #sip-inline-stage button.sip-backup-toggle { background-color: #fffbeb; }
+      #sip-overlay-root button.sip-btn-save { background-image: linear-gradient(135deg, #0284c7, #2563eb); }
+
       @media print {
         #sip-compact-header, #sip-inline-stage, #sip-overlay-root { display: none !important; }
       }
@@ -2379,7 +2424,7 @@
   }
 
   function setStageHtml(stage, html) {
-    if (!stage || state.lastStageHtml === html) return;
+    if (!stage || (state.lastStageHtml === html && stage.childElementCount > 0)) return;
     state.lastStageHtml = html;
     stage.innerHTML = html;
   }
@@ -2510,134 +2555,140 @@
     }
 
     document.body.classList.add('sip-compact-trip');
-    nativeHeaderEl.setAttribute('data-sip-hidden', '1');
     const hdr = ensureCompactHeader(nativeHeaderEl);
 
-    const td = vm.tripData || {};
-    const mods = td.modules || {};
-    const dest = String(td.destination || '').trim();
-    const daysCount = Array.isArray(td.itinerary) ? td.itinerary.length : 0;
-    const dateRangeStr = formatCompactDateRange(td.startDate, td.endDate);
+    try {
+      const td = vm.tripData || {};
+      const mods = td.modules || {};
+      const dest = String(td.destination || '').trim();
+      const itineraryList = Array.isArray(td.itinerary) ? td.itinerary : [];
+      const daysCount = itineraryList.length;
+      const dateRangeStr = formatCompactDateRange(td.startDate, td.endDate);
 
-    // 天氣小膠囊（保留 title="點擊查看一周天氣" 與 weather-plugin.js 無縫連動）
-    let weatherHtml = '';
-    if (vm.currentWeather) {
-      weatherHtml = `
-        <button type="button" class="sip-hdr-weather" data-act="hdr-weather" title="點擊查看一周天氣">
-          <span>${esc(vm.currentWeather.icon)}</span>
-          <span class="sip-tnum">${esc(vm.currentWeather.temp)}°C</span>
-        </button>
-      `;
-    } else if (vm.weatherLoading) {
-      weatherHtml = `<span class="sip-hdr-weather sip-loading">🌤️ 讀取中...</span>`;
-    } else if (window.__SMART_WEATHER_PLUGIN_LOADED__) {
-      weatherHtml = `
-        <button type="button" class="sip-hdr-weather" data-act="hdr-weather" title="點擊查看一周天氣">
-          <span>🌤️</span><span>天氣</span>
-        </button>
-      `;
-    }
+      // 天氣小膠囊（保留 title="點擊查看一周天氣" 與 weather-plugin.js 無縫連動）
+      let weatherHtml = '';
+      if (vm.currentWeather) {
+        weatherHtml = `
+          <button type="button" class="sip-hdr-weather" data-act="hdr-weather" title="點擊查看一周天氣">
+            <span>${esc(vm.currentWeather.icon)}</span>
+            <span class="sip-tnum">${esc(vm.currentWeather.temp)}°C</span>
+          </button>
+        `;
+      } else if (vm.weatherLoading) {
+        weatherHtml = `<span class="sip-hdr-weather sip-loading">🌤️ 讀取中...</span>`;
+      } else if (window.__SMART_WEATHER_PLUGIN_LOADED__) {
+        weatherHtml = `
+          <button type="button" class="sip-hdr-weather" data-act="hdr-weather" title="點擊查看一周天氣">
+            <span>🌤️</span><span>天氣</span>
+          </button>
+        `;
+      }
 
-    // 方案 A：將「👥 幾大幾小」與「🛂 緊急」移至第 1 列右側
-    const showComp = mods.companions !== false && (Boolean(vm.companionSummaryText) || Boolean(vm.isEditor));
-    const showSos = mods.emergency !== false;
-    const compLabel = vm.companionSummaryText || (vm.isEditor ? '成員 +' : '');
+      // 方案 A：將「👥 幾大幾小」與「🛂 緊急」移至第 1 列右側
+      const showComp = mods.companions !== false && (Boolean(vm.companionSummaryText) || Boolean(vm.isEditor));
+      const showSos = mods.emergency !== false;
+      const compLabel = vm.companionSummaryText || (vm.isEditor ? '成員 +' : '');
 
-    const rightChipsHtml = (showComp || showSos)
-      ? `
-        <div class="sip-hdr-right">
-          ${showComp ? `
-            <button type="button" class="sip-hdr-chip sip-hdr-comp" data-act="hdr-companion" title="查看或設定旅遊成員">
-              <span>👥</span><span>${esc(compLabel)}</span>
-            </button>
-          ` : ''}
-          ${showSos ? `
-            <button type="button" class="sip-hdr-chip sip-hdr-sos" data-act="hdr-emergency" title="入境卡小抄與緊急聯絡資訊">
-              <span>🛂</span><span><span class="sip-hdr-desk">入境 / </span>緊急</span>
-            </button>
-          ` : ''}
-        </div>
-      `
-      : '';
-
-    // 倒數徽章（精簡字數，確保手機與日期單行並排不擠壓）
-    let cdHtml = '';
-    if (vm.tripCountdownBadge && vm.tripCountdownBadge.text) {
-      const rawCd = String(vm.tripCountdownBadge.text);
-      const compactCd = rawCd.replace(/距離出發還有\s*(\d+)\s*天/, '倒數 $1 天');
-      const clsStr = String(vm.tripCountdownBadge.class || '');
-      const cdTone = clsStr.includes('emerald') ? 'sip-cd-live' : (clsStr.includes('amber') ? 'sip-cd-soon' : 'sip-cd-done');
-      cdHtml = `<span class="sip-hdr-cd ${cdTone} sip-tnum">${esc(compactCd)}</span>`;
-    }
-
-    // 主分頁列（行程 / 航班 / 交通 / 住宿 / 行李 / 購物 / 花費 / 會話）
-    const tabs = Array.isArray(vm.visibleTabs) && vm.visibleTabs.length > 0
-      ? vm.visibleTabs
-      : ['行程', '航班', '交通', '住宿', '行李', '購物', '會話'];
-    const tabsHtml = tabs.map(tab => `
-      <button type="button" class="sip-hdr-tab ${vm.currentView === tab ? 'sip-active' : ''}" data-act="hdr-tab" data-tab="${esc(tab)}">${esc(tab)}</button>
-    `).join('');
-
-    // 總行程 / Day 1 / Day 2 切換列（僅於行程分頁顯示，同步每日專屬色點與「📍 Day N・今」）
-    const todayIdx = getTodayDayIndex();
-    const dayBarHtml = vm.currentView === '行程'
-      ? `
-        <div class="sip-hdr-days-bar">
-          <div id="sip-hdr-days-scroll" class="sip-hdr-days-inner sip-no-scroll">
-            <button type="button" class="sip-hdr-day-pill ${vm.activeDayTab === 'overview' ? 'sip-active' : ''}" data-act="hdr-day" data-day="overview"
-                    style="${vm.activeDayTab === 'overview' ? 'background:#0f172a;border-color:#0f172a;color:#ffffff;' : ''}">📋 總行程</button>
-            ${(td.itinerary || []).map((dy, idx) => {
-              const isToday = idx === todayIdx;
-              const isActive = vm.activeDayTab === idx;
-              const dHex = dy?.themeColor || td.themeColor || '#0ea5e9';
-              const dPal = buildDayPalette(dHex);
-              const pillStyle = isActive
-                ? `background:${esc(dPal.textAccent)};border-color:${esc(dPal.textAccent)};color:#ffffff;box-shadow:0 2px 8px ${hexRgba(dHex, 0.32)};`
-                : `background:${dPal.pillBg};border-color:${dPal.pillBorder};color:${esc(dPal.textAccent)};`;
-              return `
-                <button type="button" class="sip-hdr-day-pill ${isActive ? 'sip-active' : ''} ${isToday ? 'sip-today' : ''}" data-act="hdr-day" data-day="${idx}" style="${pillStyle}">
-                  <span class="sip-hdr-day-dot" style="background:${isActive ? '#ffffff' : esc(dPal.textAccent)};"></span>
-                  <span>${isToday ? `📍 Day ${idx + 1}・今` : `Day ${idx + 1}`}</span>
-                </button>
-              `;
-            }).join('')}
+      const rightChipsHtml = (showComp || showSos)
+        ? `
+          <div class="sip-hdr-right">
+            ${showComp ? `
+              <button type="button" class="sip-hdr-chip sip-hdr-comp" data-act="hdr-companion" title="查看或設定旅遊成員">
+                <span>👥</span><span>${esc(compLabel)}</span>
+              </button>
+            ` : ''}
+            ${showSos ? `
+              <button type="button" class="sip-hdr-chip sip-hdr-sos" data-act="hdr-emergency" title="入境卡小抄與緊急聯絡資訊">
+                <span>🛂</span><span><span class="sip-hdr-desk">入境 / </span>緊急</span>
+              </button>
+            ` : ''}
           </div>
-        </div>
-      `
-      : '';
+        `
+        : '';
 
-    const html = `
-      <div class="sip-hdr-wrap">
-        <div class="sip-hdr-row1">
-          <div class="sip-hdr-left">
-            <span class="sip-hdr-dest" title="${esc(dest)}">📍 ${esc(dest || '未設定目的地')}</span>
-            ${weatherHtml}
+      // 倒數徽章（精簡字數，確保手機與日期單行並排不擠壓）
+      let cdHtml = '';
+      if (vm.tripCountdownBadge && vm.tripCountdownBadge.text) {
+        const rawCd = String(vm.tripCountdownBadge.text);
+        const compactCd = rawCd.replace(/距離出發還有\s*(\d+)\s*天/, '倒數 $1 天');
+        const clsStr = String(vm.tripCountdownBadge.class || '');
+        const cdTone = clsStr.includes('emerald') ? 'sip-cd-live' : (clsStr.includes('amber') ? 'sip-cd-soon' : 'sip-cd-done');
+        cdHtml = `<span class="sip-hdr-cd ${cdTone} sip-tnum">${esc(compactCd)}</span>`;
+      }
+
+      // 主分頁列（行程 / 航班 / 交通 / 住宿 / 行李 / 購物 / 花費 / 會話）
+      const tabs = Array.isArray(vm.visibleTabs) && vm.visibleTabs.length > 0
+        ? vm.visibleTabs
+        : ['行程', '航班', '交通', '住宿', '行李', '購物', '會話'];
+      const tabsHtml = tabs.map(tab => `
+        <button type="button" class="sip-hdr-tab ${vm.currentView === tab ? 'sip-active' : ''}" data-act="hdr-tab" data-tab="${esc(tab)}">${esc(tab)}</button>
+      `).join('');
+
+      // 總行程 / Day 1 / Day 2 切換列（僅於行程分頁顯示，同步每日專屬色點與「📍 Day N・今」）
+      const todayIdx = getTodayDayIndex();
+      const dayBarHtml = vm.currentView === '行程'
+        ? `
+          <div class="sip-hdr-days-bar">
+            <div id="sip-hdr-days-scroll" class="sip-hdr-days-inner sip-no-scroll">
+              <button type="button" class="sip-hdr-day-pill ${vm.activeDayTab === 'overview' ? 'sip-active' : ''}" data-act="hdr-day" data-day="overview"
+                      style="${vm.activeDayTab === 'overview' ? 'background:#0f172a;border-color:#0f172a;color:#ffffff;' : ''}">📋 總行程</button>
+              ${itineraryList.map((dy, idx) => {
+                const isToday = idx === todayIdx;
+                const isActive = vm.activeDayTab === idx;
+                const dHex = dy?.themeColor || td.themeColor || '#0ea5e9';
+                const dPal = buildDayPalette(dHex);
+                const pillStyle = isActive
+                  ? `background:${esc(dPal.textAccent)};border-color:${esc(dPal.textAccent)};color:#ffffff;box-shadow:0 2px 8px ${hexRgba(dHex, 0.32)};`
+                  : `background:${dPal.pillBg};border-color:${dPal.pillBorder};color:${esc(dPal.textAccent)};`;
+                return `
+                  <button type="button" class="sip-hdr-day-pill ${isActive ? 'sip-active' : ''} ${isToday ? 'sip-today' : ''}" data-act="hdr-day" data-day="${idx}" style="${pillStyle}">
+                    <span class="sip-hdr-day-dot" style="background:${isActive ? '#ffffff' : esc(dPal.textAccent)};"></span>
+                    <span>${isToday ? `📍 Day ${idx + 1}・今` : `Day ${idx + 1}`}</span>
+                  </button>
+                `;
+              }).join('')}
+            </div>
           </div>
-          ${rightChipsHtml}
+        `
+        : '';
+
+      const html = `
+        <div class="sip-hdr-wrap">
+          <div class="sip-hdr-row1">
+            <div class="sip-hdr-left">
+              <span class="sip-hdr-dest" title="${esc(dest)}">📍 ${esc(dest || '未設定目的地')}</span>
+              ${weatherHtml}
+            </div>
+            ${rightChipsHtml}
+          </div>
+          <h1 class="sip-hdr-title">${esc(td.tripName || '未命名行程')}</h1>
+          <div class="sip-hdr-sub sip-tnum">
+            ${dateRangeStr ? `<span>📅 ${esc(dateRangeStr)} (${daysCount}天)</span>` : ''}
+            ${cdHtml}
+          </div>
+          <div id="sip-hdr-tabs-scroll" class="sip-hdr-tabs sip-no-scroll">${tabsHtml}</div>
         </div>
-        <h1 class="sip-hdr-title">${esc(td.tripName || '未命名行程')}</h1>
-        <div class="sip-hdr-sub sip-tnum">
-          ${dateRangeStr ? `<span>📅 ${esc(dateRangeStr)} (${daysCount}天)</span>` : ''}
-          ${cdHtml}
-        </div>
-        <div id="sip-hdr-tabs-scroll" class="sip-hdr-tabs sip-no-scroll">${tabsHtml}</div>
-      </div>
-      ${dayBarHtml}
-    `;
+        ${dayBarHtml}
+      `;
 
-    if (state.lastHeaderHtml === html) return;
+      // 確認新版 Header 已成功渲染出內容後，才隱藏原生 Header，杜絕任何空白或隱藏異常
+      if (state.lastHeaderHtml !== html || hdr.childElementCount === 0) {
+        const prevTabsLeft = document.getElementById('sip-hdr-tabs-scroll')?.scrollLeft || 0;
+        const prevDaysLeft = document.getElementById('sip-hdr-days-scroll')?.scrollLeft || 0;
 
-    // 保留主分頁與 Day 列的橫向捲動位置，點選後面天數不會跳回最左側
-    const prevTabsLeft = document.getElementById('sip-hdr-tabs-scroll')?.scrollLeft || 0;
-    const prevDaysLeft = document.getElementById('sip-hdr-days-scroll')?.scrollLeft || 0;
+        state.lastHeaderHtml = html;
+        hdr.innerHTML = html;
 
-    state.lastHeaderHtml = html;
-    hdr.innerHTML = html;
-
-    const newTabsEl = document.getElementById('sip-hdr-tabs-scroll');
-    const newDaysEl = document.getElementById('sip-hdr-days-scroll');
-    if (newTabsEl) newTabsEl.scrollLeft = prevTabsLeft;
-    if (newDaysEl) newDaysEl.scrollLeft = prevDaysLeft;
+        const newTabsEl = document.getElementById('sip-hdr-tabs-scroll');
+        const newDaysEl = document.getElementById('sip-hdr-days-scroll');
+        if (newTabsEl) newTabsEl.scrollLeft = prevTabsLeft;
+        if (newDaysEl) newDaysEl.scrollLeft = prevDaysLeft;
+      }
+      nativeHeaderEl.setAttribute('data-sip-hidden', '1');
+    } catch (err) {
+      console.error('[itinerary-plugin] compact header render error:', err);
+      nativeHeaderEl.removeAttribute('data-sip-hidden');
+    }
   }
 
   // ==========================================================================
@@ -2714,7 +2765,7 @@
       : '';
 
     const heroHtml = `
-      <div class="sip-day-hero" data-day-hero="${dayIdx}" style="background:${pal.grad};box-shadow:${pal.heroShadow};">
+      <div class="sip-day-hero" data-day-hero="${dayIdx}" style="background-color:${pal.fallbackBg};background-image:${pal.grad};box-shadow:${pal.heroShadow};">
         <div class="sip-day-glow"></div>
         <div class="sip-day-hero-inner">
           <div class="sip-day-row1">
@@ -4246,7 +4297,8 @@
     }
     const hero = document.querySelector(`[data-day-hero="${dayIdx}"]`);
     if (hero) {
-      hero.style.background = pal.grad;
+      hero.style.backgroundColor = pal.fallbackBg;
+      hero.style.backgroundImage = pal.grad;
       hero.style.boxShadow = pal.heroShadow;
     }
   }
