@@ -381,30 +381,7 @@
         display: none !important;
       }
 
-      /* 替換後的新按鈕：與原黑色毛玻璃工具列 100% 融合並帶微亮質感 */
-      .svp-dock-wallet-btn {
-        background: rgba(250, 204, 21, 0.2) !important;
-        color: #fef08a !important;
-        border: 1px solid rgba(250, 204, 21, 0.35) !important;
-      }
-      .svp-dock-wallet-btn:hover {
-        background: rgba(250, 204, 21, 0.32) !important;
-      }
-      .svp-dock-count {
-        background: #facc15;
-        color: #0f172a;
-        font-size: 10px;
-        font-weight: 900;
-        padding: 0 5px;
-        min-width: 17px;
-        height: 17px;
-        border-radius: 999px;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        line-height: 1;
-        font-variant-numeric: tabular-nums;
-      }
+      /* 替換後的「🎫 票夾」沿用左下角工具列原生 .stp-dock-btn 外觀，不額外加外框與數字徽章 */
 
       /* 若未載入 travel-plugin.js 時的左下角獨立備援按鈕 */
       .svp-fallback-btn {
@@ -1181,7 +1158,7 @@
     fallbackDockBtnEl = document.createElement('button');
     fallbackDockBtnEl.type = 'button';
     fallbackDockBtnEl.className = 'svp-fallback-btn svp-hidden';
-    fallbackDockBtnEl.innerHTML = `<span>🎫</span><span>票夾</span><span class="svp-dock-count" id="svp-fb-count">0</span>`;
+    fallbackDockBtnEl.innerHTML = '<span>🎫</span><span>票夾</span>';
     fallbackDockBtnEl.addEventListener('click', openWallet);
 
     overlayRootEl.appendChild(fallbackDockBtnEl);
@@ -1242,52 +1219,34 @@
   }
 
   // ==========================================================================
-  // 6. 將左下角工具列的「🚆 動線」無縫替換為「🎫 票夾」並即時更新張數徽章
+  // 6. 將左下角工具列的「🚆 動線」無縫替換為「🎫 票夾」（原生按鈕風格，無數字徽章）
   // ==========================================================================
   function syncDockButton() {
     const vm = state.vm;
     const inTrip = Boolean(vm && vm.appState === 'TRIP');
-    const count = inTrip ? collectAllVouchers().length : 0;
 
     const routeBtn = document.getElementById('stp-btn-route');
     const dockEl = routeBtn ? routeBtn.parentElement : document.querySelector('#stp-plugin-root .stp-dock');
 
     if (dockEl && routeBtn) {
       let walletBtn = document.getElementById('svp-btn-wallet');
-      let created = false;
       if (!walletBtn) {
         walletBtn = document.createElement('button');
         walletBtn.type = 'button';
         walletBtn.id = 'svp-btn-wallet';
-        walletBtn.className = 'stp-dock-btn svp-dock-wallet-btn';
+        walletBtn.className = 'stp-dock-btn';
         walletBtn.title = '隨身票券憑證夾（點開直接給別人看）';
+        walletBtn.innerHTML = '<span>🎫</span><span class="stp-btn-label">票夾</span>';
         walletBtn.addEventListener('click', (e) => {
           e.preventDefault();
           e.stopPropagation();
           openWallet();
         });
         dockEl.insertBefore(walletBtn, routeBtn.nextSibling);
-        created = true;
-      }
-      if (created || state.lastDockCount !== count) {
-        state.lastDockCount = count;
-        walletBtn.innerHTML = `
-          <span>🎫</span>
-          <span class="stp-btn-label">票夾</span>
-          ${count > 0 ? `<span class="svp-dock-count">${count}</span>` : ''}
-        `;
       }
       if (fallbackDockBtnEl) fallbackDockBtnEl.classList.add('svp-hidden');
     } else if (fallbackDockBtnEl) {
       fallbackDockBtnEl.classList.toggle('svp-hidden', !inTrip);
-      if (state.lastDockCount !== count) {
-        state.lastDockCount = count;
-        const cntEl = document.getElementById('svp-fb-count');
-        if (cntEl) {
-          cntEl.textContent = String(count);
-          cntEl.style.display = count > 0 ? 'inline-flex' : 'none';
-        }
-      }
     }
   }
 
