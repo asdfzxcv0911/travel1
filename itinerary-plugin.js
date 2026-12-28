@@ -2502,15 +2502,8 @@
 
       /* ====================================================================
        * 🗓️ 左下角【簡表】工具列按鈕 ＆ 風格 A 精簡時間表彈窗樣式
+       * （沿用左下角工具列原生 .stp-dock-btn 外觀，不額外加外框與底色）
        * ==================================================================== */
-      .sip-dock-brief-btn {
-        background: rgba(56, 189, 248, 0.2) !important;
-        color: #bae6fd !important;
-        border: 1px solid rgba(56, 189, 248, 0.38) !important;
-      }
-      .sip-dock-brief-btn:hover {
-        background: rgba(56, 189, 248, 0.34) !important;
-      }
       .sip-fallback-brief-btn {
         position: fixed;
         left: 14px;
@@ -4581,7 +4574,7 @@
         briefBtn = document.createElement('button');
         briefBtn.type = 'button';
         briefBtn.id = 'sip-btn-brief';
-        briefBtn.className = 'stp-dock-btn sip-dock-brief-btn';
+        briefBtn.className = 'stp-dock-btn';
         briefBtn.title = '開啟行程簡表（略去交通，一秒總覽重點行程）';
         briefBtn.innerHTML = '<span>🗓️</span><span class="stp-btn-label">簡表</span>';
         briefBtn.addEventListener('click', (e) => {
