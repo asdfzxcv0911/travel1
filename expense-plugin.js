@@ -1123,8 +1123,13 @@
       }
 
       /* ====================================================================
-       * 正中央快編彈窗樣式（編輯花費 / 設定人數 / 設定總預算）
+       * 正中央快編彈窗樣式（編輯花費 / 設定人數 / 設定總預算，防閃爍優化）
        * ==================================================================== */
+      body.sep-modal-open .smp-track,
+      body.sep-modal-open .marquee-track {
+        animation-play-state: paused !important;
+      }
+
       .sep-backdrop {
         position: fixed;
         inset: 0;
@@ -1136,10 +1141,11 @@
         padding: 12px;
         overscroll-behavior: contain;
         touch-action: none;
+        contain: layout style;
       }
       @keyframes sepFade {
-        from { opacity: 0; transform: scale(0.96); }
-        to { opacity: 1; transform: scale(1); }
+        from { opacity: 0; }
+        to { opacity: 1; }
       }
       .sep-modal {
         width: 100%;
@@ -1151,7 +1157,8 @@
         box-shadow: 0 24px 58px rgba(15, 23, 42, 0.36);
         display: flex;
         flex-direction: column;
-        animation: sepFade 0.16s ease-out forwards;
+        animation: sepFade 0.14s ease-out;
+        isolation: isolate;
       }
       .sep-modal-head {
         background: linear-gradient(135deg, #0f172a, #1e293b);
@@ -1196,6 +1203,8 @@
         display: flex;
         flex-direction: column;
         gap: 10px;
+        backface-visibility: hidden;
+        -webkit-backface-visibility: hidden;
       }
       .sep-modal-body > * { flex-shrink: 0; }
       .sep-modal-foot {
@@ -1483,6 +1492,7 @@
   }
 
   function lockScroll() {
+    document.body.classList.add('sep-modal-open');
     if (state.scrollLocked) return;
     state.scrollLocked = true;
     state.savedScrollY = window.scrollY || window.pageYOffset || 0;
@@ -1496,6 +1506,7 @@
     if (!state.scrollLocked) return;
     if (state.activeModal) return;
     state.scrollLocked = false;
+    document.body.classList.remove('sep-modal-open');
     document.body.style.overflow = state.bodyPrevOverflow || '';
     document.documentElement.style.overflow = state.htmlPrevOverflow || '';
   }
@@ -1510,6 +1521,53 @@
       modalHostEl.removeAttribute('data-modal-type');
     }
     unlockScroll();
+  }
+
+  /**
+   * 防閃爍彈窗掛載／局部更新器：
+   * 同一個彈窗開啟期間只建立一次外殼與遮罩，調整項目時僅局部更新內容區並保留捲動高度，絕不重播進場動畫閃爍
+   */
+  function mountOrUpdateModal({ key, maxWidth = '460px', headStyle = '', headHtml = '', bodyHtml = '', footHtml = '', footStyle = '', resetScroll = false }) {
+    if (!modalHostEl) return;
+    const existingShell = document.getElementById('sep-modal-shell');
+    if (existingShell && existingShell.getAttribute('data-modal-key') === key) {
+      const headEl = document.getElementById('sep-modal-head');
+      const bodyEl = document.getElementById('sep-modal-body');
+      const footEl = document.getElementById('sep-modal-foot');
+      const prevScrollTop = bodyEl ? bodyEl.scrollTop : 0;
+
+      if (headEl) {
+        if (headStyle) headEl.setAttribute('style', headStyle);
+        else headEl.removeAttribute('style');
+        if (headEl.innerHTML !== headHtml) headEl.innerHTML = headHtml;
+      }
+      if (bodyEl) {
+        bodyEl.innerHTML = bodyHtml;
+        bodyEl.scrollTop = resetScroll ? 0 : prevScrollTop;
+      }
+      if (footEl) {
+        if (footStyle) footEl.setAttribute('style', footStyle);
+        else footEl.removeAttribute('style');
+        if (footEl.innerHTML !== footHtml) footEl.innerHTML = footHtml;
+      }
+      return;
+    }
+
+    modalHostEl.innerHTML = `
+      <div class="sep-backdrop" data-act="close-backdrop">
+        <div id="sep-modal-shell" class="sep-modal" data-modal-key="${esc(key)}" style="max-width:${esc(maxWidth)};">
+          <div id="sep-modal-head" class="sep-modal-head"${headStyle ? ` style="${headStyle}"` : ''}>
+            ${headHtml}
+          </div>
+          <div id="sep-modal-body" class="sep-modal-body">
+            ${bodyHtml}
+          </div>
+          <div id="sep-modal-foot" class="sep-modal-foot"${footStyle ? ` style="${footStyle}"` : ''}>
+            ${footHtml}
+          </div>
+        </div>
+      </div>
+    `;
   }
 
   // ==========================================================================
@@ -2177,78 +2235,72 @@
       return;
     }
 
-    const prevModalBody = modalHostEl.querySelector('.sep-modal-body');
-    const prevModalScrollTop = prevModalBody ? prevModalBody.scrollTop : 0;
-    const prevModalType = modalHostEl.getAttribute('data-modal-type') || '';
-    const keepScroll = prevModalType === state.activeModal;
     modalHostEl.setAttribute('data-modal-type', state.activeModal);
 
     if (state.activeModal === 'pax') {
       const pax = getPaxObj();
-      modalHostEl.innerHTML = `
-        <div class="sep-backdrop" data-act="close-backdrop">
-          <div class="sep-modal" style="max-width:390px;">
-            <div class="sep-modal-head">
-              <h3 class="sep-modal-title">👥 設定家庭計算人數</h3>
-              <button type="button" class="sep-modal-close" data-act="close-modal">✕</button>
-            </div>
-            <div class="sep-modal-body">
-              ${PAX_TYPES.slice(0, 5).map(pt => `
-                <div class="sep-pax-row">
-                  <span style="font-size:13px;font-weight:900;color:${pt.color};">${esc(pt.fullLabel)}</span>
-                  <div class="sep-stepper">
-                    <button type="button" class="sep-step-btn" data-act="step-pax" data-key="${pt.key}" data-delta="-1">−</button>
-                    <span class="sep-tnum" style="min-width:26px;text-align:center;font-size:15.5px;font-weight:900;color:#0f172a;">${pax[pt.key]}</span>
-                    <button type="button" class="sep-step-btn" data-act="step-pax" data-key="${pt.key}" data-delta="1">＋</button>
-                  </div>
-                </div>
-              `).join('')}
-            </div>
-            <div class="sep-modal-foot" style="justify-content:flex-end;">
-              <button type="button" class="sep-btn-save" style="width:100%;" data-act="close-modal">✅ 完成並重算花費</button>
+      mountOrUpdateModal({
+        key: 'pax',
+        maxWidth: '390px',
+        headHtml: `
+          <h3 class="sep-modal-title">👥 設定家庭計算人數</h3>
+          <button type="button" class="sep-modal-close" data-act="close-modal">✕</button>
+        `,
+        bodyHtml: PAX_TYPES.slice(0, 5).map(pt => `
+          <div class="sep-pax-row">
+            <span style="font-size:13px;font-weight:900;color:${pt.color};">${esc(pt.fullLabel)}</span>
+            <div class="sep-stepper">
+              <button type="button" class="sep-step-btn" data-act="step-pax" data-key="${pt.key}" data-delta="-1">−</button>
+              <span class="sep-tnum" style="min-width:26px;text-align:center;font-size:15.5px;font-weight:900;color:#0f172a;">${pax[pt.key]}</span>
+              <button type="button" class="sep-step-btn" data-act="step-pax" data-key="${pt.key}" data-delta="1">＋</button>
             </div>
           </div>
-        </div>
-      `;
+        `).join(''),
+        footStyle: 'justify-content:flex-end;',
+        footHtml: `<button type="button" class="sep-btn-save" style="width:100%;" data-act="close-modal">✅ 完成並重算花費</button>`
+      });
       return;
     }
 
     if (state.activeModal === 'budget') {
       const curBudget = getBudgetTWD();
       const presets = [30000, 50000, 100000, 150000, 200000, 300000];
-      modalHostEl.innerHTML = `
-        <div class="sep-backdrop" data-act="close-backdrop">
-          <div class="sep-modal" style="max-width:390px;">
-            <div class="sep-modal-head" style="background:linear-gradient(135deg,#047857,#0f766e);">
-              <h3 class="sep-modal-title">🎯 設定旅程總預算 (TWD)</h3>
-              <button type="button" class="sep-modal-close" data-act="close-modal">✕</button>
+      const alreadyOpen = document.getElementById('sep-modal-shell')?.getAttribute('data-modal-key') === 'budget';
+      mountOrUpdateModal({
+        key: 'budget',
+        maxWidth: '390px',
+        headStyle: 'background:linear-gradient(135deg,#047857,#0f766e);',
+        headHtml: `
+          <h3 class="sep-modal-title">🎯 設定旅程總預算 (TWD)</h3>
+          <button type="button" class="sep-modal-close" data-act="close-modal">✕</button>
+        `,
+        bodyHtml: `
+          <div class="sep-form-card">
+            <div class="sep-field">
+              <label>台幣總預算上限（輸入 0 或留空代表不設限）</label>
+              <input id="sep-f-budget" type="number" step="5000" min="0" class="sep-input sep-tnum" style="text-align:center;font-size:18px;"
+                     value="${curBudget || ''}" placeholder="例如：150000" />
             </div>
-            <div class="sep-modal-body">
-              <div class="sep-form-card">
-                <div class="sep-field">
-                  <label>台幣總預算上限（輸入 0 或留空代表不設限）</label>
-                  <input id="sep-f-budget" type="number" step="5000" min="0" class="sep-input sep-tnum" style="text-align:center;font-size:18px;"
-                         value="${curBudget || ''}" placeholder="例如：150000" />
-                </div>
-                <div class="sep-preset-row">
-                  ${presets.map(v => `
-                    <button type="button" class="sep-preset-pill" data-act="pick-budget" data-val="${v}">${v / 10000}萬</button>
-                  `).join('')}
-                  <button type="button" class="sep-preset-pill" style="background:#f1f5f9;color:#64748b;" data-act="pick-budget" data-val="0">清除</button>
-                </div>
-              </div>
-            </div>
-            <div class="sep-modal-foot" style="justify-content:flex-end;">
-              <button type="button" class="sep-btn-cancel" data-act="close-modal">取消</button>
-              <button type="button" class="sep-btn-save" data-act="save-budget">💾 儲存預算</button>
+            <div class="sep-preset-row">
+              ${presets.map(v => `
+                <button type="button" class="sep-preset-pill" data-act="pick-budget" data-val="${v}">${v / 10000}萬</button>
+              `).join('')}
+              <button type="button" class="sep-preset-pill" style="background:#f1f5f9;color:#64748b;" data-act="pick-budget" data-val="0">清除</button>
             </div>
           </div>
-        </div>
-      `;
-      setTimeout(() => {
-        const inp = document.getElementById('sep-f-budget');
-        if (inp) { try { inp.focus(); inp.select(); } catch (e) {} }
-      }, 30);
+        `,
+        footStyle: 'justify-content:flex-end;',
+        footHtml: `
+          <button type="button" class="sep-btn-cancel" data-act="close-modal">取消</button>
+          <button type="button" class="sep-btn-save" data-act="save-budget">💾 儲存預算</button>
+        `
+      });
+      if (!alreadyOpen) {
+        setTimeout(() => {
+          const inp = document.getElementById('sep-f-budget');
+          if (inp) { try { inp.focus(); inp.select(); } catch (e) {} }
+        }, 30);
+      }
       return;
     }
 
@@ -2261,181 +2313,178 @@
       const splitObj = d.split || { enabled: false, splitBy: 2, myShares: 1, addedToMine: true, settled: false };
       const splitPresets = [2, 3, 4, 5, 6, 8, 10];
 
-      modalHostEl.innerHTML = `
-        <div class="sep-backdrop" data-act="close-backdrop">
-          <div class="sep-modal">
-            <div class="sep-modal-head">
-              <h3 class="sep-modal-title">${state.editOriginalId ? '✏️ 編輯花費項目' : '＋ 記一筆新花費'}</h3>
-              <button type="button" class="sep-modal-close" data-act="close-modal">✕</button>
+      const headHtml = `
+        <h3 class="sep-modal-title">${state.editOriginalId ? '✏️ 編輯花費項目' : '＋ 記一筆新花費'}</h3>
+        <button type="button" class="sep-modal-close" data-act="close-modal">✕</button>
+      `;
+
+      const bodyHtml = `
+        <!-- 分類 4x2 快選 -->
+        <div class="sep-form-card">
+          <div class="sep-field">
+            <label>選擇分類（一點即選）</label>
+            <div class="sep-cat-grid">
+              ${CATEGORIES.map(c => {
+                const active = d.category === c.name;
+                return `
+                  <button type="button" class="sep-cat-opt" data-act="draft-cat" data-val="${esc(c.name)}"
+                          style="${active ? `background:${c.color}18;border-color:${c.color};color:${c.color};box-shadow:0 0 0 2px ${c.color}30;` : ''}">
+                    <div style="font-size:18px;line-height:1;">${c.icon}</div>
+                    <div style="font-size:10.5px;font-weight:900;margin-top:3px;">${esc(c.name)}</div>
+                  </button>
+                `;
+              }).join('')}
             </div>
+          </div>
+        </div>
 
-            <div class="sep-modal-body">
-              <!-- 分類 4x2 快選 -->
-              <div class="sep-form-card">
-                <div class="sep-field">
-                  <label>選擇分類（一點即選）</label>
-                  <div class="sep-cat-grid">
-                    ${CATEGORIES.map(c => {
-                      const active = d.category === c.name;
-                      return `
-                        <button type="button" class="sep-cat-opt" data-act="draft-cat" data-val="${esc(c.name)}"
-                                style="${active ? `background:${c.color}18;border-color:${c.color};color:${c.color};box-shadow:0 0 0 2px ${c.color}30;` : ''}">
-                          <div style="font-size:18px;line-height:1;">${c.icon}</div>
-                          <div style="font-size:10.5px;font-weight:900;margin-top:3px;">${esc(c.name)}</div>
-                        </button>
-                      `;
-                    }).join('')}
-                  </div>
-                </div>
-              </div>
+        <!-- 項目名稱、幣別與匯率 -->
+        <div class="sep-form-card">
+          <div class="sep-field">
+            <label>項目名稱 *</label>
+            <input id="sep-f-name" type="text" class="sep-input" value="${esc(d.name)}" placeholder="例：環球影城門票 / 飯店住宿 / 租車費" />
+          </div>
 
-              <!-- 項目名稱、幣別與匯率 -->
-              <div class="sep-form-card">
-                <div class="sep-field">
-                  <label>項目名稱 *</label>
-                  <input id="sep-f-name" type="text" class="sep-input" value="${esc(d.name)}" placeholder="例：環球影城門票 / 飯店住宿 / 租車費" />
-                </div>
-
-                <div class="sep-field">
-                  <label>幣別（點擊自動帶入即時匯率）</label>
-                  <div class="sep-curr-row sep-no-scroll">
-                    ${currencies.map(c => `
-                      <button type="button" class="sep-curr-pill ${d.currency === c.code ? 'sep-active' : ''}" data-act="draft-curr" data-val="${esc(c.code)}">
-                        ${esc(c.flag)} ${esc(c.code)}
-                      </button>
-                    `).join('')}
-                  </div>
-                </div>
-
-                ${d.currency !== 'TWD' ? `
-                  <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding-top:2px;">
-                    <span style="font-size:11.5px;font-weight:800;color:#475569;">換算匯率 (1 ${esc(d.currency)} ➔ TWD)</span>
-                    <input id="sep-f-rate" type="number" step="0.0001" class="sep-input sep-tnum" style="width:110px;padding:5px 8px;text-align:center;" value="${esc(d.exchangeRate)}" />
-                  </div>
-                ` : ''}
-              </div>
-
-              <!-- 費用明細與適用對象 -->
-              <div class="sep-form-card">
-                <div style="display:flex;align-items:center;justify-content:space-between;">
-                  <span style="font-size:11.5px;font-weight:900;color:#334155;">💰 ${splitObj.enabled ? '整筆原始金額明細' : '費用明細與適用對象'}</span>
-                  <button type="button" class="sep-btn-ghost sep-pub" style="height:26px;font-size:11px;" data-act="draft-add-row">＋ 新增對象</button>
-                </div>
-
-                <div style="display:flex;flex-direction:column;gap:6px;">
-                  ${d.details.map((row, rIdx) => `
-                    <div style="display:flex;align-items:center;gap:6px;">
-                      <select data-row-type="${rIdx}" class="sep-select" style="width:112px;padding:6px 6px;font-size:12px;">
-                        ${PAX_TYPES.map(pt => `<option value="${pt.key}" ${row.type === pt.key ? 'selected' : ''}>${pt.label}</option>`).join('')}
-                      </select>
-                      <input type="number" step="any" data-row-price="${rIdx}" class="sep-input sep-tnum" style="flex:1;padding:6px 8px;font-size:13px;"
-                             value="${esc(row.price)}" placeholder="${splitObj.enabled ? `整筆總額 (${esc(d.currency)})` : `單價 (${esc(d.currency)})`}" />
-                      <span class="sep-tnum" style="font-size:11px;font-weight:900;color:#64748b;min-width:26px;text-align:center;">×${getMult(row.type)}</span>
-                      ${d.details.length > 1 ? `<button type="button" class="sep-mini-btn sep-del" data-act="draft-del-row" data-ridx="${rIdx}">✕</button>` : ''}
-                    </div>
-                  `).join('')}
-                </div>
-
-                <div style="display:flex;align-items:center;justify-content:space-between;padding-top:8px;border-top:1px solid #f1f5f9;">
-                  <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:900;color:#334155;cursor:pointer;margin:0;">
-                    <input id="sep-f-inc" type="checkbox" ${d.isIncluded ? 'checked' : ''} style="width:15px;height:15px;accent-color:#059669;" />
-                    <span>計入總計</span>
-                  </label>
-                  <div style="text-align:right;">
-                    <div id="sep-draft-twd" class="sep-tnum" style="font-size:15px;font-weight:900;color:#047857;">${splitObj.enabled ? '整筆 ' : '約 '}${esc(fmtMoney(previewTWD, 'TWD'))}</div>
-                    ${d.currency !== 'TWD' ? `<div id="sep-draft-for" class="sep-tnum" style="font-size:10.5px;font-weight:800;color:#64748b;">外幣 ${esc(fmtMoney(previewForeign, d.currency))}</div>` : ''}
-                  </div>
-                </div>
-              </div>
-
-              <!-- ✂️ 方案 A：整筆多人平分 ＆ 加入我的支出設定 -->
-              <div class="sep-form-card" style="${splitObj.enabled ? 'border:1.5px solid #34d399;' : ''}">
-                <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;margin:0;">
-                  <span style="font-size:12.5px;font-weight:900;color:#0f172a;">✂️ 這筆需要多人平分（保留整筆原額）</span>
-                  <input id="sep-f-split-on" type="checkbox" ${splitObj.enabled ? 'checked' : ''} style="width:16px;height:16px;accent-color:#059669;" />
-                </label>
-
-                ${splitObj.enabled ? `
-                  <div style="padding-top:8px;border-top:1px solid #f1f5f9;display:flex;flex-direction:column;gap:9px;">
-                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-                      <span style="font-size:11.5px;font-weight:800;color:#475569;">總共幾人 / 幾份平分？</span>
-                      <div class="sep-stepper">
-                        <button type="button" class="sep-step-btn" style="width:28px;height:28px;font-size:15px;" data-act="step-split-by" data-delta="-1">−</button>
-                        <span class="sep-tnum" style="min-width:28px;text-align:center;font-size:15px;font-weight:900;color:#0f172a;">${splitObj.splitBy}</span>
-                        <button type="button" class="sep-step-btn" style="width:28px;height:28px;font-size:15px;" data-act="step-split-by" data-delta="1">＋</button>
-                      </div>
-                    </div>
-
-                    <div class="sep-preset-row" style="justify-content:flex-start;">
-                      ${splitPresets.map(num => `
-                        <button type="button" class="sep-preset-pill" style="padding:3px 9px;font-size:11px;${splitObj.splitBy === num ? 'background:#0f172a;border-color:#0f172a;color:#ffffff;' : ''}"
-                                data-act="pick-split-by" data-val="${num}">${num}人</button>
-                      `).join('')}
-                    </div>
-
-                    <div id="sep-split-live" class="sep-split-preview-box">
-                      <div style="font-size:10.5px;font-weight:800;color:#1d4ed8;">平分後「每人金額」</div>
-                      <div class="sep-tnum" style="font-size:18px;font-weight:900;color:#1e3a8a;margin-top:2px;">
-                        ${esc(fmtMoney(sp.perTWD, 'TWD'))}
-                        ${d.currency !== 'TWD' ? `<span style="font-size:12px;font-weight:800;color:#2563eb;margin-left:4px;">(${esc(fmtMoney(sp.perForeign, d.currency))})</span>` : ''}
-                      </div>
-                    </div>
-
-                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:4px;border-top:1px dashed #e2e8f0;">
-                      <div>
-                        <div style="font-size:11.5px;font-weight:800;color:#334155;">我自己（或我們家）占幾份？</div>
-                        <div style="font-size:10px;font-weight:700;color:#94a3b8;">個人 1 份 / 幫家人共出 2 份 / 純代墊 0 份</div>
-                      </div>
-                      <div class="sep-stepper">
-                        <button type="button" class="sep-step-btn" style="width:28px;height:28px;font-size:15px;" data-act="step-my-shares" data-delta="-1">−</button>
-                        <span class="sep-tnum" style="min-width:28px;text-align:center;font-size:15px;font-weight:900;color:#047857;">${splitObj.myShares}</span>
-                        <button type="button" class="sep-step-btn" style="width:28px;height:28px;font-size:15px;" data-act="step-my-shares" data-delta="1">＋</button>
-                      </div>
-                    </div>
-
-                    <label class="sep-split-addmine-card">
-                      <div>
-                        <div style="font-size:12px;font-weight:900;color:#065f46;">➕ 加入「我的實際總支出」</div>
-                        <div id="sep-split-mine-txt" class="sep-tnum" style="font-size:10.5px;font-weight:800;color:#047857;margin-top:1px;">
-                          將計入 ${esc(fmtMoney(sp.myTWD, 'TWD'))}（他人分攤 ${esc(fmtMoney(sp.othersTWD, 'TWD'))}）
-                        </div>
-                      </div>
-                      <input id="sep-f-add-mine" type="checkbox" ${splitObj.addedToMine ? 'checked' : ''} style="width:16px;height:16px;accent-color:#059669;flex-shrink:0;" />
-                    </label>
-                  </div>
-                ` : `
-                  <div style="font-size:11px;font-weight:700;color:#94a3b8;">
-                    勾選後可除以人數算出每人金額，並只把「您的份額」加入個人總支出（同時保留整筆原始金額方便對帳）。
-                  </div>
-                `}
-              </div>
-
-              <!-- 備註 -->
-              <div class="sep-form-card">
-                <div class="sep-field">
-                  <label>📝 備註（付款方式、刷卡優惠、誰代墊...）</label>
-                  <textarea id="sep-f-memo" class="sep-textarea" placeholder="選填...">${esc(d.memo)}</textarea>
-                </div>
-              </div>
+          <div class="sep-field">
+            <label>幣別（點擊自動帶入即時匯率）</label>
+            <div class="sep-curr-row sep-no-scroll">
+              ${currencies.map(c => `
+                <button type="button" class="sep-curr-pill ${d.currency === c.code ? 'sep-active' : ''}" data-act="draft-curr" data-val="${esc(c.code)}">
+                  ${esc(c.flag)} ${esc(c.code)}
+                </button>
+              `).join('')}
             </div>
+          </div>
 
-            <div class="sep-modal-foot">
-              ${state.editOriginalId
-                ? `<button type="button" class="sep-btn-danger" data-act="delete-exp-modal">🗑️ 刪除</button>`
-                : '<span></span>'}
-              <div style="display:flex;gap:7px;">
-                <button type="button" class="sep-btn-cancel" data-act="close-modal">取消</button>
-                <button type="button" class="sep-btn-save" data-act="save-exp">💾 儲存花費</button>
-              </div>
+          ${d.currency !== 'TWD' ? `
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding-top:2px;">
+              <span style="font-size:11.5px;font-weight:800;color:#475569;">換算匯率 (1 ${esc(d.currency)} ➔ TWD)</span>
+              <input id="sep-f-rate" type="number" step="0.0001" class="sep-input sep-tnum" style="width:110px;padding:5px 8px;text-align:center;" value="${esc(d.exchangeRate)}" />
             </div>
+          ` : ''}
+        </div>
+
+        <!-- 費用明細與適用對象 -->
+        <div class="sep-form-card">
+          <div style="display:flex;align-items:center;justify-content:space-between;">
+            <span style="font-size:11.5px;font-weight:900;color:#334155;">💰 ${splitObj.enabled ? '整筆原始金額明細' : '費用明細與適用對象'}</span>
+            <button type="button" class="sep-btn-ghost sep-pub" style="height:26px;font-size:11px;" data-act="draft-add-row">＋ 新增對象</button>
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:6px;">
+            ${d.details.map((row, rIdx) => `
+              <div style="display:flex;align-items:center;gap:6px;">
+                <select data-row-type="${rIdx}" class="sep-select" style="width:112px;padding:6px 6px;font-size:12px;">
+                  ${PAX_TYPES.map(pt => `<option value="${pt.key}" ${row.type === pt.key ? 'selected' : ''}>${pt.label}</option>`).join('')}
+                </select>
+                <input type="number" step="any" data-row-price="${rIdx}" class="sep-input sep-tnum" style="flex:1;padding:6px 8px;font-size:13px;"
+                       value="${esc(row.price)}" placeholder="${splitObj.enabled ? `整筆總額 (${esc(d.currency)})` : `單價 (${esc(d.currency)})`}" />
+                <span class="sep-tnum" style="font-size:11px;font-weight:900;color:#64748b;min-width:26px;text-align:center;">×${getMult(row.type)}</span>
+                ${d.details.length > 1 ? `<button type="button" class="sep-mini-btn sep-del" data-act="draft-del-row" data-ridx="${rIdx}">✕</button>` : ''}
+              </div>
+            `).join('')}
+          </div>
+
+          <div style="display:flex;align-items:center;justify-content:space-between;padding-top:8px;border-top:1px solid #f1f5f9;">
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:900;color:#334155;cursor:pointer;margin:0;">
+              <input id="sep-f-inc" type="checkbox" ${d.isIncluded ? 'checked' : ''} style="width:15px;height:15px;accent-color:#059669;" />
+              <span>計入總計</span>
+            </label>
+            <div style="text-align:right;">
+              <div id="sep-draft-twd" class="sep-tnum" style="font-size:15px;font-weight:900;color:#047857;">${splitObj.enabled ? '整筆 ' : '約 '}${esc(fmtMoney(previewTWD, 'TWD'))}</div>
+              ${d.currency !== 'TWD' ? `<div id="sep-draft-for" class="sep-tnum" style="font-size:10.5px;font-weight:800;color:#64748b;">外幣 ${esc(fmtMoney(previewForeign, d.currency))}</div>` : ''}
+            </div>
+          </div>
+        </div>
+
+        <!-- ✂️ 方案 A：整筆多人平分 ＆ 加入我的支出設定 -->
+        <div class="sep-form-card" style="${splitObj.enabled ? 'border:1.5px solid #34d399;' : ''}">
+          <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;margin:0;">
+            <span style="font-size:12.5px;font-weight:900;color:#0f172a;">✂️ 這筆需要多人平分（保留整筆原額）</span>
+            <input id="sep-f-split-on" type="checkbox" ${splitObj.enabled ? 'checked' : ''} style="width:16px;height:16px;accent-color:#059669;" />
+          </label>
+
+          ${splitObj.enabled ? `
+            <div style="padding-top:8px;border-top:1px solid #f1f5f9;display:flex;flex-direction:column;gap:9px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                <span style="font-size:11.5px;font-weight:800;color:#475569;">總共幾人 / 幾份平分？</span>
+                <div class="sep-stepper">
+                  <button type="button" class="sep-step-btn" style="width:28px;height:28px;font-size:15px;" data-act="step-split-by" data-delta="-1">−</button>
+                  <span class="sep-tnum" style="min-width:28px;text-align:center;font-size:15px;font-weight:900;color:#0f172a;">${splitObj.splitBy}</span>
+                  <button type="button" class="sep-step-btn" style="width:28px;height:28px;font-size:15px;" data-act="step-split-by" data-delta="1">＋</button>
+                </div>
+              </div>
+
+              <div class="sep-preset-row" style="justify-content:flex-start;">
+                ${splitPresets.map(num => `
+                  <button type="button" class="sep-preset-pill" style="padding:3px 9px;font-size:11px;${splitObj.splitBy === num ? 'background:#0f172a;border-color:#0f172a;color:#ffffff;' : ''}"
+                          data-act="pick-split-by" data-val="${num}">${num}人</button>
+                `).join('')}
+              </div>
+
+              <div id="sep-split-live" class="sep-split-preview-box">
+                <div style="font-size:10.5px;font-weight:800;color:#1d4ed8;">平分後「每人金額」</div>
+                <div class="sep-tnum" style="font-size:18px;font-weight:900;color:#1e3a8a;margin-top:2px;">
+                  ${esc(fmtMoney(sp.perTWD, 'TWD'))}
+                  ${d.currency !== 'TWD' ? `<span style="font-size:12px;font-weight:800;color:#2563eb;margin-left:4px;">(${esc(fmtMoney(sp.perForeign, d.currency))})</span>` : ''}
+                </div>
+              </div>
+
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:4px;border-top:1px dashed #e2e8f0;">
+                <div>
+                  <div style="font-size:11.5px;font-weight:800;color:#334155;">我自己（或我們家）占幾份？</div>
+                  <div style="font-size:10px;font-weight:700;color:#94a3b8;">個人 1 份 / 幫家人共出 2 份 / 純代墊 0 份</div>
+                </div>
+                <div class="sep-stepper">
+                  <button type="button" class="sep-step-btn" style="width:28px;height:28px;font-size:15px;" data-act="step-my-shares" data-delta="-1">−</button>
+                  <span class="sep-tnum" style="min-width:28px;text-align:center;font-size:15px;font-weight:900;color:#047857;">${splitObj.myShares}</span>
+                  <button type="button" class="sep-step-btn" style="width:28px;height:28px;font-size:15px;" data-act="step-my-shares" data-delta="1">＋</button>
+                </div>
+              </div>
+
+              <label class="sep-split-addmine-card">
+                <div>
+                  <div style="font-size:12px;font-weight:900;color:#065f46;">➕ 加入「我的實際總支出」</div>
+                  <div id="sep-split-mine-txt" class="sep-tnum" style="font-size:10.5px;font-weight:800;color:#047857;margin-top:1px;">
+                    將計入 ${esc(fmtMoney(sp.myTWD, 'TWD'))}（他人分攤 ${esc(fmtMoney(sp.othersTWD, 'TWD'))}）
+                  </div>
+                </div>
+                <input id="sep-f-add-mine" type="checkbox" ${splitObj.addedToMine ? 'checked' : ''} style="width:16px;height:16px;accent-color:#059669;flex-shrink:0;" />
+              </label>
+            </div>
+          ` : `
+            <div style="font-size:11px;font-weight:700;color:#94a3b8;">
+              勾選後可除以人數算出每人金額，並只把「您的份額」加入個人總支出（同時保留整筆原始金額方便對帳）。
+            </div>
+          `}
+        </div>
+
+        <!-- 備註 -->
+        <div class="sep-form-card">
+          <div class="sep-field">
+            <label>📝 備註（付款方式、刷卡優惠、誰代墊...）</label>
+            <textarea id="sep-f-memo" class="sep-textarea" placeholder="選填...">${esc(d.memo)}</textarea>
           </div>
         </div>
       `;
 
-      if (keepScroll) {
-        const nextModalBody = modalHostEl.querySelector('.sep-modal-body');
-        if (nextModalBody) nextModalBody.scrollTop = prevModalScrollTop;
-      }
+      const footHtml = `
+        ${state.editOriginalId
+          ? `<button type="button" class="sep-btn-danger" data-act="delete-exp-modal">🗑️ 刪除</button>`
+          : '<span></span>'}
+        <div style="display:flex;gap:7px;">
+          <button type="button" class="sep-btn-cancel" data-act="close-modal">取消</button>
+          <button type="button" class="sep-btn-save" data-act="save-exp">💾 儲存花費</button>
+        </div>
+      `;
+
+      mountOrUpdateModal({
+        key: 'edit',
+        maxWidth: '460px',
+        headHtml,
+        bodyHtml,
+        footHtml
+      });
     }
   }
 
@@ -2546,7 +2595,11 @@
   function handleModalChange(e) {
     const t = e.target;
     if (state.activeModal !== 'edit' || !t) return;
-    if (t.hasAttribute('data-row-type') || t.id === 'sep-f-split-on' || t.id === 'sep-f-add-mine') {
+    if (t.id === 'sep-f-add-mine' || t.id === 'sep-f-inc') {
+      syncDraftFromDom();
+      return;
+    }
+    if (t.hasAttribute('data-row-type') || t.id === 'sep-f-split-on') {
       syncDraftFromDom();
       renderModal();
     }
