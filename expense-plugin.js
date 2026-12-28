@@ -1,4 +1,4 @@
-\/**
+/**
  * ============================================================================
  * 智慧旅遊計畫 - 花費預算金融看板與快編獨立外掛 (expense-plugin.js)
  * 架構：IIFE + Vue 3 Instance Safe Hooking + Non-Invasive Isolated DOM
@@ -434,6 +434,9 @@
       .sep-no-scroll { -ms-overflow-style: none; scrollbar-width: none; }
 
       #sep-inline-stage {
+        display: block !important;
+        opacity: 1 !important;
+        visibility: visible !important;
         width: 100%;
         padding: 0 2px 24px;
       }
@@ -1420,6 +1423,24 @@
         transform: translateX(-50%) translateY(0);
       }
 
+      /* 拉高按鈕選擇器權重，防止 Tailwind CDN Preflight 將按鈕底色蓋成透明 */
+      #sep-inline-stage button.sep-btn-ghost { background-color: #ffffff; }
+      #sep-inline-stage button.sep-btn-ghost.sep-pub { background-color: #ecfdf5; }
+      #sep-inline-stage button.sep-btn-ghost.sep-on { background-color: #0f172a; }
+      #sep-inline-stage button.sep-btn-add { background-image: linear-gradient(135deg, #10b981, #059669); }
+      #sep-inline-stage button.sep-dash-btn { background-color: rgba(255, 255, 255, 0.14); }
+      #sep-inline-stage button.sep-dash-btn.sep-yellow { background-color: #fde047; }
+      #sep-inline-stage button.sep-cat-chip { background-color: #ffffff; }
+      #sep-inline-stage button.sep-cat-chip.sep-active-all { background-color: #0f172a; }
+      #sep-inline-stage button.sep-mini-btn { background-color: #f1f5f9; }
+      #sep-inline-stage button.sep-addmine-btn.sep-added { background-color: #059669; }
+      #sep-inline-stage button.sep-addmine-btn.sep-pending { background-color: #fbbf24; }
+      #sep-inline-stage button.sep-settled-btn.sep-due { background-color: #fff1f2; }
+      #sep-inline-stage button.sep-settled-btn.sep-done { background-color: #e2e8f0; }
+      #sep-overlay-root button.sep-btn-save { background-image: linear-gradient(135deg, #10b981, #059669); }
+      #sep-overlay-root button.sep-btn-cancel { background-color: #ffffff; }
+      #sep-overlay-root button.sep-btn-danger { background-color: #fff1f2; }
+
       @media print {
         #sep-inline-stage, #sep-overlay-root { display: none !important; }
       }
@@ -1494,30 +1515,55 @@
   // ==========================================================================
   // 5. 定位原生「花費」區塊並掛載獨立舞台 #sep-inline-stage
   // ==========================================================================
-  function findNativeExpenseView() {
+  function findMainContentContainer() {
     const appEl = document.getElementById('app');
     if (!appEl) return null;
-    const h2List = appEl.querySelectorAll('h2');
-    for (const h2 of h2List) {
-      if (h2.closest('#sep-inline-stage')) continue;
-      const txt = h2.textContent || '';
-      if (txt.includes('預算與花費') || txt.includes('花費總覽')) {
-        let cur = h2.parentElement;
-        while (cur && cur !== appEl) {
-          if (cur.parentElement && cur.parentElement.classList && cur.parentElement.classList.contains('max-w-5xl')) {
-            return cur;
-          }
-          if (cur.classList && (cur.classList.contains('space-y-4') || cur.classList.contains('space-y-5') || cur.classList.contains('space-y-6'))) {
-            return cur;
-          }
-          cur = cur.parentElement;
-        }
-      }
+    const primary = appEl.querySelector('.max-w-5xl.pb-12');
+    if (primary) return primary;
+    const candidates = appEl.querySelectorAll('.max-w-5xl');
+    for (const el of candidates) {
+      if (el.closest('.sticky') || el.closest('#sip-compact-header')) continue;
+      return el;
     }
     return null;
   }
 
-  function ensureInlineStage(nativeViewEl) {
+  function findNativeExpenseView(container) {
+    if (!container) return null;
+    const children = Array.from(container.children).filter(ch => {
+      if (!ch || ch.nodeType !== 1) return false;
+      if (ch.id && /^s[a-z]+p-/.test(ch.id)) return false;
+      if (ch.classList && ch.classList.contains('fixed')) return false;
+      return true;
+    });
+
+    // 1. 優先精準鎖定內含花費／預算標題的直屬子容器
+    for (const ch of children) {
+      const headings = ch.querySelectorAll('h2, h3');
+      for (const h of headings) {
+        const txt = String(h.textContent || '');
+        if (txt.includes('花費') || txt.includes('預算')) {
+          return ch;
+        }
+      }
+    }
+
+    // 2. 次優先：檢查文字特徵（相容標題樣式或文字改動）
+    for (const ch of children) {
+      const txt = String(ch.textContent || '');
+      if (txt.includes('預估總開銷') || txt.includes('家庭旅遊人數') || txt.includes('預算與花費')) {
+        return ch;
+      }
+    }
+
+    // 3. 最後保底：在「花費」分頁下若主容器內只有一個原生子節點，即直接鎖定它
+    if (children.length === 1) {
+      return children[0];
+    }
+    return null;
+  }
+
+  function ensureInlineStage(container, nativeViewEl) {
     let stage = document.getElementById('sep-inline-stage');
     if (!stage) {
       stage = document.createElement('div');
@@ -1525,8 +1571,12 @@
       stage.addEventListener('click', handleGlobalClick);
       state.lastStageHtml = '';
     }
-    if (nativeViewEl && nativeViewEl.parentElement && stage.nextSibling !== nativeViewEl) {
-      nativeViewEl.parentElement.insertBefore(stage, nativeViewEl);
+    if (nativeViewEl && nativeViewEl.parentElement === container) {
+      if (stage.parentElement !== container || stage.nextSibling !== nativeViewEl) {
+        container.insertBefore(stage, nativeViewEl);
+      }
+    } else if (container && stage.parentElement !== container) {
+      container.appendChild(stage);
     }
     return stage;
   }
@@ -1750,21 +1800,32 @@
       return;
     }
 
-    const nativeViewEl = findNativeExpenseView();
-    if (!nativeViewEl) {
-      if (retryCount < 25) {
+    const container = findMainContentContainer();
+    if (!container) {
+      if (retryCount < 30) {
         requestAnimationFrame(() => renderExpenseStageNow(retryCount + 1));
       }
       return;
     }
+
+    const nativeViewEl = findNativeExpenseView(container);
+    // 給 Vue 幾幀時間掛載原生分頁節點；若仍未出現則直接保底掛進主容器，絕不白屏
+    if (!nativeViewEl && retryCount < 6) {
+      requestAnimationFrame(() => renderExpenseStageNow(retryCount + 1));
+      return;
+    }
+
+    if (state.nativeViewEl && state.nativeViewEl !== nativeViewEl && state.nativeViewEl.isConnected) {
+      try { state.nativeViewEl.removeAttribute('data-sep-hidden'); } catch (e) {}
+    }
     state.nativeViewEl = nativeViewEl;
-    const stage = ensureInlineStage(nativeViewEl);
+    const stage = ensureInlineStage(container, nativeViewEl);
 
     const effectiveProMode = vm.isEditor ? state.proMode : true;
 
     // 僅編輯者手動切換暫看原始版面
     if (vm.isEditor && !effectiveProMode) {
-      nativeViewEl.removeAttribute('data-sep-hidden');
+      if (nativeViewEl) nativeViewEl.removeAttribute('data-sep-hidden');
       setStageHtml(stage, `
         <div class="sep-mode-banner">
           <div class="sep-mode-banner-text">📋 目前暫時顯示原始花費版面（預覽與分享連結僅會呈現新版金融看板）</div>
@@ -1777,7 +1838,7 @@
     // 若非編輯者且未公開花費，安全提示並隱藏原頁
     const isPublic = Boolean(vm.tripData?.expenseSettings?.isPublic);
     if (!vm.isEditor && !isPublic) {
-      nativeViewEl.setAttribute('data-sep-hidden', '1');
+      if (nativeViewEl) nativeViewEl.setAttribute('data-sep-hidden', '1');
       setStageHtml(stage, `
         <div class="sep-empty-box">
           <div style="font-size:36px;margin-bottom:8px;">🔒</div>
@@ -1977,10 +2038,10 @@
         ${pendingAddBannerHtml}
         ${contentHtml}
       `);
-      nativeViewEl.setAttribute('data-sep-hidden', '1');
+      if (nativeViewEl) nativeViewEl.setAttribute('data-sep-hidden', '1');
     } catch (err) {
       console.error('[expense-plugin] render error:', err);
-      nativeViewEl.removeAttribute('data-sep-hidden');
+      if (nativeViewEl) nativeViewEl.removeAttribute('data-sep-hidden');
     }
   }
 
@@ -2720,6 +2781,8 @@
 
     if (typeof vm.$watch === 'function') {
       vm.$watch(() => vm.appState, () => scheduleRender(true), { flush: 'post' });
+      vm.$watch(() => vm.currentTripId, () => scheduleRender(true), { flush: 'post' });
+      vm.$watch(() => vm.isSetup, () => scheduleRender(true), { flush: 'post' });
       vm.$watch(() => vm.currentView, (view) => {
         if (view !== '花費') closeModal();
         scheduleRender(true);
@@ -2732,6 +2795,7 @@
         }
         scheduleRender(true);
       }, { flush: 'post' });
+      vm.$watch(() => vm.tripData, () => scheduleRender(false), { flush: 'post' });
       vm.$watch(() => vm.tripData?.expenses, () => scheduleRender(false), { deep: true, flush: 'post' });
       vm.$watch(() => vm.tripData?.expenseSettings, () => scheduleRender(false), { deep: true, flush: 'post' });
       vm.$watch(() => vm.availableRates, () => scheduleRender(false), { deep: true, flush: 'post' });
