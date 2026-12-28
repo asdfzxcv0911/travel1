@@ -1,15 +1,10 @@
 /**
  * ============================================================================
- * 智慧旅遊計畫 - 隨身票券憑證夾獨立外掛 (wallet-plugin.js)
+ * 智慧旅遊計畫 - 隨身票券憑證夾 ＆ 交通路線圖獨立外掛 (wallet-plugin.js)
  * 架構：IIFE + Vue 3 Instance Safe Hooking + Non-Invasive Isolated DOM
- * 特點：完全不修改 index.html 與其他外掛，自動將左下角「🚆 動線」替換為「🎫 票夾」
- * 內含 6 大實戰功能（定案：方案 A 分類膠囊選單 ＋ Apple Wallet 彩色票卡）：
- *   1. 🔄 自動接管左下角工具列：隱藏原本「🚆 動線」，原地換上附張數徽章的「🎫 票夾」
- *   2. 📂 7 大實戰分類膠囊：全部 / 🛂 入境QR / ✈️ 航班 / 🏨 住宿 / 🚅 交通租車 / 🍽️ 美食餐廳 / 🎟️ 景點門票 / 🏷️ 折價券其他
- *   3. 🔗 免重複上傳自動彙整：自動從【入境/緊急】【航班】【住宿】【交通】【行程已預定】即時彙整所有 QR 與確認碼
- *   4. ➕ 自訂憑證 / 訂位 / 折價券：支援任選 7 大分類手動新增、編輯、刪除、多圖上傳（自動同步雲端）
- *   5. 🎫 Apple Wallet 質感彩色票卡：分類專屬漸層票頭、打孔撕票線、編號一鍵複製、縮圖快覽
- *   6. 🔒 全螢幕「高亮度亮票模式」：鎖死背景防上下亂滑、顯眼白色「✕ 關閉」鈕、左右滑動切換多張 QR 與雙指縮放
+ * 特點：完全不修改 index.html 與其他外掛
+ *   - 自動將左下角「🚆 動線」替換為「🎫 票夾」
+ *   - 自動將左下角「📋 速抄」替換為「🗺️ 路線圖」（地鐵 / JR / 新幹線全螢幕 600% 縮放）
  * ============================================================================
  */
 (() => {
@@ -35,6 +30,35 @@
 
   const ADDABLE_CATEGORIES = CATEGORIES.filter(c => c.key !== 'ALL');
 
+  // 路線圖分類定義
+  const MAP_CATEGORIES = [
+    { key: 'metro', icon: '🚇', label: '地鐵 / 捷運', color: '#1d4ed8', bg: '#eff6ff', border: '#bfdbfe' },
+    { key: 'rail',  icon: '🚄', label: 'JR / 新幹線', color: '#047857', bg: '#ecfdf5', border: '#a7f3d0' },
+    { key: 'bus',   icon: '🚌', label: '巴士 / 纜車', color: '#b45309', bg: '#fffbeb', border: '#fde68a' },
+    { key: 'park',  icon: '🎡', label: '園區 / 樓層', color: '#7c3aed', bg: '#f5f3ff', border: '#ddd6fe' },
+    { key: 'other', icon: '🗺️', label: '其他地圖',    color: '#475569', bg: '#f8fafc', border: '#cbd5e1' }
+  ];
+
+  // 各熱門旅遊地區官方高清路線圖直達入口（依行程目的地自動排序置頂，防外連破圖）
+  const OFFICIAL_MAP_LINKS = [
+    { region: '日本東京', keys: ['東京', '關東', '新宿', '淺草', '澀谷', '成田', '羽田', '橫濱', 'tokyo'], icon: '🚇', title: '東京地鐵官方路線圖 (繁中)', url: 'https://www.tokyometro.jp/tcn/subwaymap/' },
+    { region: '日本東北/關東', keys: ['東京', '仙台', '東北', '青森', '山形', '盛岡', '秋田', '輕井澤', '日光', '新潟', '函館', '日本', 'sendai', 'tokyo'], icon: '🚄', title: 'JR 東日本 / 東北新幹線路網 (繁中)', url: 'https://www.jreast.co.jp/tc/routemaps/' },
+    { region: '日本仙台', keys: ['仙台', '東北', '宮城', '松島', 'sendai'], icon: '🚌', title: '仙台市營地鐵 ＆ 盧葡兒觀光巴士', url: 'https://loople-sendai.jp/tc/' },
+    { region: '日本關西', keys: ['大阪', '京都', '神戶', '奈良', '關西', '京阪神', 'osaka', 'kyoto'], icon: '🚇', title: '大阪 Metro 官方路線圖 (繁中)', url: 'https://subway.osakametro.co.jp/guide/routemap.php' },
+    { region: '日本關西', keys: ['大阪', '京都', '神戶', '奈良', '關西', '廣島', '岡山', '金澤', 'osaka', 'kyoto'], icon: '🚄', title: 'JR 西日本鐵道路線圖 (繁中)', url: 'https://www.westjr.co.jp/global/tc/timetable/' },
+    { region: '日本京都', keys: ['京都', '關西', '京阪神', 'kyoto'], icon: '🚌', title: '京都市巴士 ＆ 地鐵官方觀光地圖', url: 'https://www2.city.kyoto.lg.jp/kotsu/webguide/tc/comm/map.html' },
+    { region: '日本北海道', keys: ['北海道', '札幌', '函館', '小樽', '旭川', '登別', 'sapporo', 'hokkaido'], icon: '🚄', title: 'JR 北海道鐵道路線圖 (繁中)', url: 'https://www.jrhokkaido.co.jp/global/chinese/travel/index.html' },
+    { region: '日本九州', keys: ['福岡', '博多', '九州', '熊本', '由布院', '長崎', '鹿兒島', 'fukuoka'], icon: '🚄', title: 'JR 九州鐵道 ＆ 福岡地鐵路線圖', url: 'https://www.jrkyushu.co.jp/chinese/routemap/' },
+    { region: '日本沖繩', keys: ['沖繩', '那霸', 'okinawa'], icon: '🚝', title: '沖繩單軌電車 Yui-Rail 路線圖', url: 'https://www.yui-rail.co.jp/tc/routemap/' },
+    { region: '韓國首爾', keys: ['首爾', '韓國', '明洞', '弘大', '江南', 'seoul'], icon: '🚇', title: '首爾地鐵官方多語路線圖', url: 'https://www.seoulmetro.co.kr/en/cyberStation.do' },
+    { region: '韓國釜山', keys: ['釜山', '韓國', '海雲台', 'busan'], icon: '🚇', title: '釜山都市鐵道路線圖', url: 'https://www.humetro.busan.kr/homepage/cyberstation/mapeng.do' },
+    { region: '台灣台北', keys: ['台北', '臺北', '新北', '桃園', '基隆', '台灣', 'taipei'], icon: '🚇', title: '台北捷運官方路網圖', url: 'https://www.metro.taipei/cp.aspx?n=91974F2B13D997F1' },
+    { region: '台灣高雄', keys: ['高雄', '台南', '屏東', '墾丁', '台灣', 'kaohsiung'], icon: '🚇', title: '高雄捷運 ＆ 輕軌路網圖', url: 'https://www.krtc.com.tw/Guide/guide_map' },
+    { region: '香港', keys: ['香港', '九龍', 'hong kong'], icon: '🚇', title: '香港港鐵 MTR 路線圖', url: 'https://www.mtr.com.hk/ch/customer/services/system_map.html' },
+    { region: '新加坡', keys: ['新加坡', 'singapore'], icon: '🚇', title: '新加坡地鐵 MRT 官方路線圖', url: 'https://www.lta.gov.sg/content/ltagov/en/getting_around/public_transport/rail_network.html' },
+    { region: '泰國曼谷', keys: ['曼谷', '泰國', 'bangkok'], icon: '🚇', title: '曼谷 BTS 空鐵路線圖', url: 'https://www.bts.co.th/eng/routemap.html' }
+  ];
+
   const state = {
     vm: null,
     walletOpen: false,
@@ -46,6 +70,18 @@
     showStaff: null,           // { voucher, imgIdx, zoom, panX, panY } 全螢幕亮票模式
     touch: {
       startX: 0, startY: 0, dragging: false, dragX: 0, dragY: 0,
+      pinchDist: 0, pinchZoom: 1, lastTap: 0
+    },
+    // 🗺️ 路線圖獨立狀態管理
+    mapOpen: false,
+    mapTab: 'saved',           // 'saved' (本趟路線圖) | 'library' (官方高清圖入口)
+    mapAddingMode: false,
+    mapEditId: null,
+    mapDraft: null,            // { cat, title, sub, url }
+    mapUploading: false,
+    mapFs: null,               // { mapId, zoom, panX, panY, rot, hudHidden } 全螢幕 600% 縮放檢視
+    mapDrag: {
+      active: false, moved: false, startX: 0, startY: 0, origPanX: 0, origPanY: 0,
       pinchDist: 0, pinchZoom: 1, lastTap: 0
     },
     scrollLocked: false,
@@ -65,10 +101,13 @@
   let toastEl = null;
   let walletHostEl = null;
   let staffHostEl = null;
+  let mapHostEl = null;
+  let mapFsHostEl = null;
   let fallbackDockBtnEl = null;
+  let fallbackMapBtnEl = null;
 
   // ==========================================================================
-  // 2. 通用工具函式
+  // 2. 通用工具函式（跳脫、換行、ID 產生、一鍵複製、分類查詢）
   // ==========================================================================
   function esc(str) {
     if (str === null || str === undefined) return '';
@@ -84,12 +123,8 @@
     return esc(str).replace(/\n/g, '<br>');
   }
 
-  function genId(prefix = 'wv_') {
-    return prefix + Math.random().toString(36).slice(2, 11);
-  }
-
-  function getCatMeta(key) {
-    return CATEGORIES.find(c => c.key === key) || CATEGORIES[0];
+  function genId(prefix = 'cv_') {
+    return prefix + Math.random().toString(36).slice(2, 10);
   }
 
   function copyText(text) {
@@ -117,6 +152,14 @@
     } catch (e) {
       return false;
     }
+  }
+
+  function getCatMeta(key) {
+    return CATEGORIES.find(c => c.key === key) || CATEGORIES[0];
+  }
+
+  function getMapCatMeta(key) {
+    return MAP_CATEGORIES.find(c => c.key === key) || MAP_CATEGORIES[0];
   }
 
   function maskPaxName(rawName) {
@@ -381,7 +424,18 @@
         display: none !important;
       }
 
-      /* 替換後的「🎫 票夾」沿用左下角工具列原生 .stp-dock-btn 外觀，不額外加外框與數字徽章 */
+      /* 隱藏被「🗺️ 路線圖」替換掉的「📋 速抄」按鈕 */
+      [data-svp-hidden="1"] {
+        display: none !important;
+      }
+
+      /* 開啟全螢幕路線圖或亮票時暫停底層跑馬燈動畫，消除 GPU 閃爍 */
+      body.svp-fs-open .smp-track,
+      body.svp-fs-open .marquee-track {
+        animation-play-state: paused !important;
+      }
+
+      /* 替換後的「🎫 票夾」與「🗺️ 路線圖」皆沿用左下角工具列原生 .stp-dock-btn 外觀，不額外加外框 */
 
       /* 若未載入 travel-plugin.js 時的左下角獨立備援按鈕 */
       .svp-fallback-btn {
@@ -404,6 +458,10 @@
         align-items: center;
         gap: 6px;
         box-shadow: 0 10px 26px rgba(15, 23, 42, 0.3);
+      }
+      .svp-fallback-btn.svp-fallback-map {
+        left: 108px;
+        color: #99f6e4;
       }
       .svp-fallback-btn.svp-hidden { display: none !important; }
 
@@ -1131,8 +1189,298 @@
         transform: translateX(-50%) translateY(0);
       }
 
+      /* ====================================================================
+       * 🗺️ 路線圖總覽視窗 ＆ 真・全螢幕 600% 縮放檢視器樣式
+       * ==================================================================== */
+      .svp-map-head {
+        background: linear-gradient(135deg, #0f172a 0%, #0f766e 100%);
+      }
+      .svp-map-tabs {
+        display: flex;
+        gap: 6px;
+        padding: 9px 14px;
+        background: #ffffff;
+        border-bottom: 1px solid #e2e8f0;
+        flex-shrink: 0;
+      }
+      .svp-map-tab {
+        flex: 1;
+        border: 1.5px solid #e2e8f0;
+        background: #f8fafc;
+        color: #475569;
+        border-radius: 11px;
+        padding: 6px 8px;
+        font-size: 12px;
+        font-weight: 900;
+        cursor: pointer;
+        white-space: nowrap;
+        transition: all 0.14s ease;
+      }
+      .svp-map-tab.svp-active {
+        background: #0f172a;
+        border-color: #0f172a;
+        color: #ffffff;
+      }
+      .svp-map-quick-upload {
+        width: 100%;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        background: #ffffff;
+        border: 2px dashed #5eead4;
+        border-radius: 16px;
+        padding: 10px 12px;
+        cursor: pointer;
+        transition: background 0.14s ease;
+      }
+      .svp-map-quick-upload:hover { background: #f0fdfa; }
+      .svp-map-quick-upload input { display: none; }
+      .svp-map-card {
+        background: #ffffff;
+        border-radius: 18px;
+        border: 1px solid #e2e8f0;
+        overflow: hidden;
+        box-shadow: 0 4px 16px rgba(15, 23, 42, 0.06);
+        cursor: pointer;
+      }
+      @media (hover: hover) {
+        .svp-map-card {
+          transition: transform 0.15s ease, box-shadow 0.15s ease;
+        }
+        .svp-map-card:hover {
+          transform: translateY(-1px);
+          box-shadow: 0 8px 22px rgba(15, 23, 42, 0.11);
+        }
+      }
+      .svp-map-preview {
+        position: relative;
+        height: 128px;
+        background: #f1f5f9;
+        overflow: hidden;
+        border-bottom: 1px solid #e2e8f0;
+      }
+      .svp-map-preview img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        display: block;
+      }
+      .svp-map-cat-badge {
+        position: absolute;
+        top: 8px;
+        left: 8px;
+        padding: 2px 9px;
+        border-radius: 999px;
+        border: 1px solid;
+        font-size: 10.5px;
+        font-weight: 900;
+        box-shadow: 0 2px 6px rgba(15, 23, 42, 0.12);
+      }
+      .svp-map-zoom-badge {
+        position: absolute;
+        bottom: 8px;
+        right: 8px;
+        padding: 4px 10px;
+        border-radius: 10px;
+        background: rgba(15, 23, 42, 0.84);
+        color: #ffffff;
+        font-size: 11px;
+        font-weight: 900;
+      }
+      .svp-map-card-foot {
+        padding: 10px 12px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .svp-map-title {
+        font-size: 14px;
+        font-weight: 900;
+        color: #0f172a;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .svp-map-sub {
+        font-size: 11px;
+        font-weight: 700;
+        color: #64748b;
+        margin-top: 2px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .svp-official-card {
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 16px;
+        padding: 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .svp-official-grid {
+        display: grid;
+        grid-template-columns: 1fr;
+        gap: 7px;
+      }
+      @media (min-width: 420px) {
+        .svp-official-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      }
+      .svp-official-link {
+        text-decoration: none;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        padding: 8px 10px;
+        border-radius: 11px;
+        border: 1px solid #e2e8f0;
+        background: #f8fafc;
+        color: #1e293b;
+        font-size: 11.5px;
+        font-weight: 800;
+        transition: background 0.14s ease, border-color 0.14s ease;
+      }
+      .svp-official-link:hover {
+        background: #f0fdfa;
+        border-color: #99f6e4;
+        color: #0f766e;
+      }
+      .svp-official-link.svp-rec {
+        background: #f0fdfa;
+        border-color: #5eead4;
+        color: #115e59;
+      }
+
+      /* 🔍 真・全螢幕 600% 無損縮放地圖檢視器（防閃爍純黑合成層） */
+      .svp-mapfs-backdrop {
+        position: fixed;
+        inset: 0;
+        z-index: 860;
+        background: #020617;
+        color: #ffffff;
+        display: flex;
+        flex-direction: column;
+        overscroll-behavior: contain;
+        touch-action: none;
+        user-select: none;
+        -webkit-user-select: none;
+        animation: svpPop 0.15s ease-out forwards;
+        isolation: isolate;
+      }
+      .svp-mapfs-top {
+        padding: max(12px, env(safe-area-inset-top)) 14px 10px;
+        background: linear-gradient(180deg, rgba(2, 6, 23, 0.96) 0%, rgba(2, 6, 23, 0.72) 75%, rgba(2, 6, 23, 0) 100%);
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        z-index: 15;
+        flex-shrink: 0;
+        transition: opacity 0.2s ease;
+      }
+      .svp-mapfs-top-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+      .svp-mapfs-pills {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        overflow-x: auto;
+        touch-action: pan-x;
+      }
+      .svp-mapfs-pill {
+        flex-shrink: 0;
+        border: 1px solid rgba(255, 255, 255, 0.22);
+        background: rgba(255, 255, 255, 0.12);
+        color: #ffffff;
+        border-radius: 999px;
+        padding: 4px 11px;
+        font-size: 11.5px;
+        font-weight: 900;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .svp-mapfs-pill.svp-active {
+        background: #2dd4bf;
+        border-color: #5eead4;
+        color: #0f172a;
+      }
+      .svp-mapfs-stage {
+        position: relative;
+        flex: 1;
+        min-height: 0;
+        overflow: hidden;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        touch-action: none;
+        cursor: grab;
+      }
+      .svp-mapfs-stage.svp-dragging { cursor: grabbing; }
+      .svp-mapfs-canvas {
+        will-change: transform;
+        transform-origin: center center;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .svp-mapfs-img {
+        max-width: 96vw;
+        max-height: 78vh;
+        border-radius: 10px;
+        background: #ffffff;
+        box-shadow: 0 20px 56px rgba(0, 0, 0, 0.6);
+        pointer-events: none;
+        display: block;
+      }
+      .svp-mapfs-foot {
+        padding: 10px 14px max(16px, env(safe-area-inset-bottom));
+        background: linear-gradient(0deg, rgba(2, 6, 23, 0.96) 0%, rgba(2, 6, 23, 0.72) 75%, rgba(2, 6, 23, 0) 100%);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-wrap: wrap;
+        gap: 8px;
+        z-index: 15;
+        flex-shrink: 0;
+        transition: opacity 0.2s ease;
+      }
+      .svp-mapfs-hud-hidden {
+        opacity: 0 !important;
+        pointer-events: none !important;
+      }
+      .svp-mapfs-btn {
+        height: 36px;
+        padding: 0 14px;
+        border-radius: 999px;
+        border: 1px solid rgba(255, 255, 255, 0.28);
+        background: rgba(255, 255, 255, 0.15);
+        color: #ffffff;
+        font-size: 12.5px;
+        font-weight: 900;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 4px;
+        white-space: nowrap;
+      }
+      .svp-mapfs-btn:hover { background: rgba(255, 255, 255, 0.26); }
+      .svp-mapfs-btn.svp-rot-btn {
+        background: #facc15;
+        border-color: #fde047;
+        color: #0f172a;
+      }
+      .svp-mapfs-btn.svp-rot-btn:hover { background: #fde047; }
+
       @media print {
-        #svp-overlay-root, #svp-btn-wallet, .svp-fallback-btn { display: none !important; }
+        #svp-overlay-root, #svp-btn-wallet, #svp-btn-map, .svp-fallback-btn { display: none !important; }
       }
     `;
     document.head.appendChild(style);
@@ -1155,16 +1503,31 @@
     staffHostEl = document.createElement('div');
     staffHostEl.id = 'svp-staff-host';
 
+    mapHostEl = document.createElement('div');
+    mapHostEl.id = 'svp-map-host';
+
+    mapFsHostEl = document.createElement('div');
+    mapFsHostEl.id = 'svp-mapfs-host';
+
     fallbackDockBtnEl = document.createElement('button');
     fallbackDockBtnEl.type = 'button';
     fallbackDockBtnEl.className = 'svp-fallback-btn svp-hidden';
     fallbackDockBtnEl.innerHTML = '<span>🎫</span><span>票夾</span>';
     fallbackDockBtnEl.addEventListener('click', openWallet);
 
+    fallbackMapBtnEl = document.createElement('button');
+    fallbackMapBtnEl.type = 'button';
+    fallbackMapBtnEl.className = 'svp-fallback-btn svp-fallback-map svp-hidden';
+    fallbackMapBtnEl.innerHTML = '<span>🗺️</span><span>路線圖</span>';
+    fallbackMapBtnEl.addEventListener('click', openMapDrawer);
+
     overlayRootEl.appendChild(fallbackDockBtnEl);
+    overlayRootEl.appendChild(fallbackMapBtnEl);
     overlayRootEl.appendChild(toastEl);
     overlayRootEl.appendChild(walletHostEl);
     overlayRootEl.appendChild(staffHostEl);
+    overlayRootEl.appendChild(mapHostEl);
+    overlayRootEl.appendChild(mapFsHostEl);
     document.body.appendChild(overlayRootEl);
 
     walletHostEl.addEventListener('click', handleWalletClick);
@@ -1177,6 +1540,20 @@
     staffHostEl.addEventListener('touchend', handleStaffTouchEnd, { passive: true });
     staffHostEl.addEventListener('wheel', handleStaffWheel, { passive: false });
     staffHostEl.addEventListener('dblclick', handleStaffDblClick);
+
+    mapHostEl.addEventListener('click', handleMapClick);
+    mapHostEl.addEventListener('change', handleMapChange);
+    mapHostEl.addEventListener('keydown', handleMapKeydown);
+
+    mapFsHostEl.addEventListener('click', handleMapFsClick);
+    mapFsHostEl.addEventListener('wheel', handleMapFsWheel, { passive: false });
+    mapFsHostEl.addEventListener('dblclick', handleMapFsDblClick);
+    mapFsHostEl.addEventListener('mousedown', handleMapFsMouseDown);
+    window.addEventListener('mousemove', handleMapFsMouseMove);
+    window.addEventListener('mouseup', handleMapFsMouseUp);
+    mapFsHostEl.addEventListener('touchstart', handleMapFsTouchStart, { passive: false });
+    mapFsHostEl.addEventListener('touchmove', handleMapFsTouchMove, { passive: false });
+    mapFsHostEl.addEventListener('touchend', handleMapFsTouchEnd, { passive: true });
   }
 
   function showToast(msg) {
@@ -1190,6 +1567,7 @@
   }
 
   function lockScroll() {
+    document.body.classList.add('svp-fs-open');
     if (state.scrollLocked) return;
     state.scrollLocked = true;
     state.savedScrollY = window.scrollY || window.pageYOffset || 0;
@@ -1206,8 +1584,9 @@
 
   function unlockScroll() {
     if (!state.scrollLocked) return;
-    if (state.walletOpen || state.showStaff) return;
+    if (state.walletOpen || state.showStaff || state.mapOpen || state.mapFs) return;
     state.scrollLocked = false;
+    document.body.classList.remove('svp-fs-open');
     document.body.style.overflow = state.bodyPrevOverflow || '';
     document.documentElement.style.overflow = state.htmlPrevOverflow || '';
     document.body.style.position = '';
@@ -1219,8 +1598,28 @@
   }
 
   // ==========================================================================
-  // 6. 將左下角工具列的「🚆 動線」無縫替換為「🎫 票夾」（原生按鈕風格，無數字徽章）
+  // 6. 將左下角工具列「🚆 動線」換為「🎫 票夾」，並將「📋 速抄」換為「🗺️ 路線圖」
   // ==========================================================================
+  function findNativeCheatButton(dockEl) {
+    if (!dockEl) return null;
+    const byId = document.getElementById('stp-btn-cheat') ||
+      document.getElementById('stp-btn-quick') ||
+      document.getElementById('stp-btn-copy') ||
+      document.getElementById('stp-btn-notes');
+    if (byId && dockEl.contains(byId)) return byId;
+
+    const btns = dockEl.querySelectorAll('button');
+    for (const btn of btns) {
+      if (btn.id === 'svp-btn-wallet' || btn.id === 'svp-btn-map' || btn.id === 'sip-btn-brief') continue;
+      const txt = String(btn.textContent || '');
+      const title = String(btn.title || '');
+      if (txt.includes('速抄') || title.includes('速抄') || txt.includes('📋')) {
+        return btn;
+      }
+    }
+    return null;
+  }
+
   function syncDockButton() {
     const vm = state.vm;
     const inTrip = Boolean(vm && vm.appState === 'TRIP');
@@ -1247,6 +1646,37 @@
       if (fallbackDockBtnEl) fallbackDockBtnEl.classList.add('svp-hidden');
     } else if (fallbackDockBtnEl) {
       fallbackDockBtnEl.classList.toggle('svp-hidden', !inTrip);
+    }
+
+    // 將左下角「📋 速抄」無縫替換為「🗺️ 路線圖」（原生 .stp-dock-btn 無外框外觀）
+    if (dockEl) {
+      const cheatBtn = findNativeCheatButton(dockEl);
+      if (cheatBtn) cheatBtn.setAttribute('data-svp-hidden', '1');
+
+      let mapBtn = document.getElementById('svp-btn-map');
+      if (!mapBtn) {
+        mapBtn = document.createElement('button');
+        mapBtn.type = 'button';
+        mapBtn.id = 'svp-btn-map';
+        mapBtn.className = 'stp-dock-btn';
+        mapBtn.title = '地鐵 / JR / 新幹線高清路線圖（支援全螢幕 600% 縮放與橫轉 90°）';
+        mapBtn.innerHTML = '<span>🗺️</span><span class="stp-btn-label">路線圖</span>';
+        mapBtn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          openMapDrawer();
+        });
+      }
+      if (cheatBtn && cheatBtn.parentElement === dockEl) {
+        if (mapBtn.previousSibling !== cheatBtn) {
+          dockEl.insertBefore(mapBtn, cheatBtn.nextSibling);
+        }
+      } else if (!mapBtn.parentElement) {
+        dockEl.appendChild(mapBtn);
+      }
+      if (fallbackMapBtnEl) fallbackMapBtnEl.classList.add('svp-hidden');
+    } else if (fallbackMapBtnEl) {
+      fallbackMapBtnEl.classList.toggle('svp-hidden', !inTrip);
     }
   }
 
@@ -2051,6 +2481,724 @@
   }
 
   // ==========================================================================
+  // 9B. 🗺️ 地鐵 / JR / 新幹線高清路線圖管理與真・全螢幕 600% 縮放檢視器
+  // ==========================================================================
+  function getTripMaps() {
+    const raw = state.vm?.tripData?.transitMaps;
+    if (!Array.isArray(raw)) return [];
+    return raw.filter(m => m && m.url);
+  }
+
+  function getSortedOfficialLinks() {
+    const dest = String(state.vm?.tripData?.destination || '').toLowerCase();
+    const list = OFFICIAL_MAP_LINKS.map(item => {
+      const matched = dest && item.keys.some(k => dest.includes(k.toLowerCase()));
+      return { ...item, isRec: Boolean(matched) };
+    });
+    list.sort((a, b) => Number(b.isRec) - Number(a.isRec));
+    return list;
+  }
+
+  function openMapDrawer() {
+    if (!state.vm || state.vm.appState !== 'TRIP') return;
+    lockScroll();
+    state.mapOpen = true;
+    state.mapAddingMode = false;
+    state.mapEditId = null;
+    state.mapDraft = null;
+    renderMapDrawer(true);
+  }
+
+  function closeMapDrawer() {
+    if (!state.mapOpen) return;
+    state.mapOpen = false;
+    state.mapAddingMode = false;
+    state.mapEditId = null;
+    state.mapDraft = null;
+    if (mapHostEl) mapHostEl.innerHTML = '';
+    unlockScroll();
+  }
+
+  function openMapForm(itemOrNull) {
+    if (!state.vm?.isEditor) return;
+    state.mapTab = 'saved';
+    state.mapAddingMode = true;
+    if (itemOrNull) {
+      state.mapEditId = itemOrNull.id;
+      state.mapDraft = {
+        cat: itemOrNull.cat || 'metro',
+        title: itemOrNull.title || '',
+        sub: itemOrNull.sub || '',
+        url: itemOrNull.url || ''
+      };
+    } else {
+      state.mapEditId = null;
+      state.mapDraft = { cat: 'metro', title: '', sub: '', url: '' };
+    }
+    renderMapDrawer(false);
+  }
+
+  function syncMapDraftFromDom() {
+    const d = state.mapDraft;
+    if (!d) return;
+    const catEl = document.getElementById('svp-m-cat');
+    const titleEl = document.getElementById('svp-m-title');
+    const subEl = document.getElementById('svp-m-sub');
+    const urlEl = document.getElementById('svp-m-url');
+    if (catEl) d.cat = catEl.value;
+    if (titleEl) d.title = titleEl.value;
+    if (subEl) d.sub = subEl.value;
+    if (urlEl) d.url = urlEl.value;
+  }
+
+  function saveMapForm() {
+    const vm = state.vm;
+    const d = state.mapDraft;
+    if (!vm?.isEditor || !d) return;
+    syncMapDraftFromDom();
+
+    const cleanUrl = String(d.url || '').trim();
+    if (!cleanUrl) {
+      showToast('⚠️ 請先上傳圖片或貼上路線圖網址');
+      return;
+    }
+
+    if (!Array.isArray(vm.tripData.transitMaps)) vm.tripData.transitMaps = [];
+    const payload = {
+      cat: d.cat || 'metro',
+      title: String(d.title || '').trim() || '未命名路線圖',
+      sub: String(d.sub || '').trim(),
+      url: cleanUrl
+    };
+
+    if (state.mapEditId) {
+      const target = vm.tripData.transitMaps.find(m => m && m.id === state.mapEditId);
+      if (target) Object.assign(target, payload);
+      showToast('✅ 已更新路線圖');
+    } else {
+      vm.tripData.transitMaps.unshift({ id: genId('tm_'), ...payload });
+      showToast('✅ 已加入本趟路線圖');
+    }
+
+    state.mapAddingMode = false;
+    state.mapEditId = null;
+    state.mapDraft = null;
+    renderMapDrawer(false);
+  }
+
+  async function uploadTransitMapFiles(files, directAdd = false) {
+    const vm = state.vm;
+    if (!vm?.isEditor || !files || files.length === 0) return;
+    if (!directAdd && state.mapDraft) syncMapDraftFromDom();
+
+    state.mapUploading = true;
+    renderMapDrawer(false);
+
+    let okCount = 0;
+    let firstAddedId = null;
+    if (!Array.isArray(vm.tripData.transitMaps)) vm.tripData.transitMaps = [];
+
+    for (const file of Array.from(files)) {
+      const fd = new FormData();
+      fd.append('image', file);
+      fd.append('key', '722bc54189bddc68e1f3a24d1c02d6de');
+      try {
+        const res = await fetch('https://api.imgbb.com/1/upload', { method: 'POST', body: fd });
+        const data = await res.json();
+        const uploadedUrl = data?.data?.url;
+        if (data?.success && uploadedUrl) {
+          okCount += 1;
+          if (directAdd) {
+            const cleanName = String(file.name || '').replace(/\.[^.]+$/, '').trim() || '交通路線圖';
+            const newId = genId('tm_');
+            if (!firstAddedId) firstAddedId = newId;
+            vm.tripData.transitMaps.unshift({
+              id: newId,
+              cat: /jr|新幹線|鐵道|火車|shinkansen|rail/i.test(cleanName) ? 'rail' : (/巴士|公車|纜車|bus/i.test(cleanName) ? 'bus' : 'metro'),
+              title: cleanName,
+              sub: '高清原圖 · 點擊全螢幕 600% 縮放',
+              url: uploadedUrl
+            });
+          } else if (state.mapDraft) {
+            state.mapDraft.url = uploadedUrl;
+            if (!state.mapDraft.title) {
+              state.mapDraft.title = String(file.name || '').replace(/\.[^.]+$/, '').trim();
+            }
+          }
+        }
+      } catch (e) {
+        showToast('⚠️ 路線圖上傳失敗，請檢查網路連線');
+        break;
+      }
+    }
+
+    state.mapUploading = false;
+    if (okCount > 0) {
+      showToast(directAdd ? `✅ 已上傳 ${okCount} 張高清路線圖並同步雲端` : '✅ 圖片上傳完成，請確認標題後儲存');
+    }
+    if (state.mapOpen) renderMapDrawer(false);
+    if (directAdd && okCount === 1 && firstAddedId) {
+      openMapFullscreen(firstAddedId);
+    }
+  }
+
+  function renderMapDrawer(resetScroll = false) {
+    if (!mapHostEl || !state.mapOpen) return;
+    const vm = state.vm;
+    const maps = getTripMaps();
+    const isEditor = Boolean(vm?.isEditor);
+
+    let bodyHtml = '';
+    if (state.mapTab === 'saved') {
+      let formHtml = '';
+      if (state.mapAddingMode && state.mapDraft && isEditor) {
+        const d = state.mapDraft;
+        formHtml = `
+          <div class="svp-form-card" style="border-color:#14b8a6;">
+            <div style="display:flex;align-items:center;justify-content:space-between;">
+              <span style="font-size:12.5px;font-weight:900;color:#0f766e;">
+                ${state.mapEditId ? '✏️ 編輯路線圖資訊' : '➕ 新增地鐵 / JR / 新幹線 / 園區圖'}
+              </span>
+              <button type="button" class="svp-mini-icon" data-mact="cancel-form">✕</button>
+            </div>
+
+            <div class="svp-grid-2">
+              <div class="svp-field">
+                <label>地圖分類</label>
+                <select id="svp-m-cat" class="svp-select">
+                  ${MAP_CATEGORIES.map(c => `<option value="${c.key}" ${d.cat === c.key ? 'selected' : ''}>${c.icon} ${esc(c.label)}</option>`).join('')}
+                </select>
+              </div>
+              <div class="svp-field">
+                <label>簡短備註（選填）</label>
+                <input id="svp-m-sub" type="text" class="svp-input" value="${esc(d.sub)}" placeholder="例：含轉乘月台 / 一日券範圍" />
+              </div>
+            </div>
+
+            <div class="svp-field">
+              <label>路線圖標題 *</label>
+              <input id="svp-m-title" type="text" class="svp-input" value="${esc(d.title)}" placeholder="例：東京地鐵全線圖 / JR 東北新幹線路網" />
+            </div>
+
+            <div class="svp-field">
+              <label>🖼️ 高清圖片網址或直接上傳（支援多張大圖，自動同步雲端）</label>
+              ${d.url ? `<img src="${esc(d.url)}" style="width:100%;max-height:110px;object-fit:cover;border-radius:10px;border:1px solid #cbd5e1;margin-bottom:6px;" alt="" />` : ''}
+              <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+                <input id="svp-m-url" type="text" class="svp-input" style="flex:1;min-width:155px;padding:6px 9px;font-size:11.5px;" value="${esc(d.url)}" placeholder="貼上圖片網址，或按右側選圖..." />
+                <label class="svp-upload-lbl" style="border-color:#14b8a6;background:#f0fdfa;color:#0f766e;">
+                  <span>${state.mapUploading ? '⏳ 上傳中...' : '📁 選圖上傳'}</span>
+                  <input type="file" accept="image/*" data-svp-map-form-upload="1" ${state.mapUploading ? 'disabled' : ''} />
+                </label>
+              </div>
+            </div>
+
+            <div class="svp-form-foot">
+              <button type="button" class="svp-btn-cancel" data-mact="cancel-form">取消</button>
+              <button type="button" class="svp-btn-save" style="background:linear-gradient(135deg,#0d9488,#0f766e);" data-mact="save-form">💾 儲存路線圖</button>
+            </div>
+          </div>
+        `;
+      }
+
+      const quickUploadHtml = (isEditor && !state.mapAddingMode) ? `
+        <label class="svp-map-quick-upload">
+          <div style="display:flex;align-items:center;gap:9px;min-width:0;">
+            <span style="width:36px;height:36px;border-radius:11px;background:#ccfbf1;color:#0f766e;display:flex;align-items:center;justify-content:center;font-size:18px;flex-shrink:0;">📁</span>
+            <div style="min-width:0;">
+              <div style="font-size:12.5px;font-weight:900;color:#115e59;">${state.mapUploading ? '⏳ 正在上傳高清路線圖至雲端...' : '一鍵上傳地鐵 / JR / 新幹線 / 園區圖'}</div>
+              <div style="font-size:10.5px;font-weight:700;color:#64748b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">支援一次選多張原圖 · 存雲端全團共用 · 支援 600% 縮放</div>
+            </div>
+          </div>
+          <span style="padding:5px 10px;border-radius:9px;background:#0f766e;color:#ffffff;font-size:11px;font-weight:900;white-space:nowrap;flex-shrink:0;">${state.mapUploading ? '上傳中' : '選圖'}</span>
+          <input type="file" accept="image/*" multiple data-svp-map-quick-upload="1" ${state.mapUploading ? 'disabled' : ''} />
+        </label>
+      ` : '';
+
+      const cardsHtml = maps.length === 0
+        ? `
+          <div class="svp-empty">
+            <div style="font-size:38px;opacity:0.55;">🗺️</div>
+            <div style="font-size:13.5px;font-weight:900;color:#475569;">本趟行程還沒有加入交通路線圖</div>
+            <div style="font-size:11.5px;font-weight:700;color:#94a3b8;line-height:1.5;">
+              可點上方「📁 選圖」直接上傳手機裡的地鐵、JR、新幹線或遊樂園地圖，或切到「🌐 官方高清圖入口」下載最新路網！
+            </div>
+            <button type="button" class="svp-btn-save" style="margin-top:4px;background:linear-gradient(135deg,#0d9488,#0f766e);" data-mact="switch-tab" data-tab="library">
+              🌐 查看官方高清圖入口
+            </button>
+          </div>
+        `
+        : maps.map(m => {
+            const cm = getMapCatMeta(m.cat);
+            return `
+              <div class="svp-map-card" data-mact="open-fs" data-mid="${esc(m.id)}">
+                <div class="svp-map-preview">
+                  <img src="${esc(m.url)}" alt="${esc(m.title)}" />
+                  <span class="svp-map-cat-badge" style="background:${cm.bg};color:${cm.color};border-color:${cm.border};">
+                    ${cm.icon} ${esc(cm.label)}
+                  </span>
+                  <span class="svp-map-zoom-badge">🔍 全螢幕 600%</span>
+                </div>
+                <div class="svp-map-card-foot">
+                  <div style="min-width:0;flex:1;">
+                    <div class="svp-map-title">${esc(m.title)}</div>
+                    ${m.sub ? `<div class="svp-map-sub">${esc(m.sub)}</div>` : ''}
+                  </div>
+                  ${isEditor ? `
+                    <div style="display:flex;gap:4px;flex-shrink:0;">
+                      <button type="button" class="svp-mini-icon" data-mact="edit-map" data-mid="${esc(m.id)}" title="編輯標題與分類">✏️</button>
+                      <button type="button" class="svp-mini-icon svp-del" data-mact="del-map" data-mid="${esc(m.id)}" title="刪除路線圖">✕</button>
+                    </div>
+                  ` : ''}
+                </div>
+              </div>
+            `;
+          }).join('');
+
+      bodyHtml = `${formHtml}${quickUploadHtml}${cardsHtml}`;
+    } else {
+      const links = getSortedOfficialLinks();
+      const recLinks = links.filter(l => l.isRec);
+      const otherLinks = links.filter(l => !l.isRec);
+
+      bodyHtml = `
+        <div style="background:#f0fdfa;border:1.5px solid #99f6e4;border-radius:14px;padding:10px 12px;font-size:11.5px;font-weight:700;color:#115e59;line-height:1.5;">
+          💡 點選下方官方網頁儲存高清路網圖（或截圖），再切回「<b>⭐ 本趟路線圖</b>」上傳，即可同步給全團並隨時開啟 <b>600% 全螢幕縮放 ＋ 90° 橫轉</b>！
+        </div>
+
+        ${recLinks.length > 0 ? `
+          <div class="svp-official-card" style="border-color:#5eead4;">
+            <div style="font-size:12px;font-weight:900;color:#0f766e;">✨ 依本趟目的地自動推薦</div>
+            <div class="svp-official-grid">
+              ${recLinks.map(l => `
+                <a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer" class="svp-official-link svp-rec">
+                  <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${l.icon} ${esc(l.title)}</span>
+                  <span style="flex-shrink:0;">↗</span>
+                </a>
+              `).join('')}
+            </div>
+          </div>
+        ` : ''}
+
+        <div class="svp-official-card">
+          <div style="font-size:12px;font-weight:900;color:#334155;">🌏 亞洲熱門城市官方鐵道 / 地鐵路網</div>
+          <div class="svp-official-grid">
+            ${otherLinks.map(l => `
+              <a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer" class="svp-official-link">
+                <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${l.icon} ${esc(l.title)}</span>
+                <span style="flex-shrink:0;color:#94a3b8;">↗</span>
+              </a>
+            `).join('')}
+          </div>
+        </div>
+      `;
+    }
+
+    const tabsHtml = `
+      <button type="button" class="svp-map-tab ${state.mapTab === 'saved' ? 'svp-active' : ''}" data-mact="switch-tab" data-tab="saved">
+        ⭐ 本趟路線圖 (${maps.length})
+      </button>
+      <button type="button" class="svp-map-tab ${state.mapTab === 'library' ? 'svp-active' : ''}" data-mact="switch-tab" data-tab="library">
+        🌐 官方高清圖入口
+      </button>
+    `;
+
+    // 外框僅建立一次，切換分頁與上傳後局部更新避免重播動畫閃爍
+    const existingModal = document.getElementById('svp-map-modal');
+    if (existingModal) {
+      const tabsEl = document.getElementById('svp-map-tabs');
+      const bodyEl = document.getElementById('svp-map-body');
+      const prevTop = bodyEl ? bodyEl.scrollTop : 0;
+      if (tabsEl) tabsEl.innerHTML = tabsHtml;
+      if (bodyEl) {
+        bodyEl.innerHTML = bodyHtml;
+        bodyEl.scrollTop = resetScroll ? 0 : prevTop;
+      }
+      return;
+    }
+
+    mapHostEl.innerHTML = `
+      <div class="svp-backdrop" data-mact="close-map-bg">
+        <div id="svp-map-modal" class="svp-modal">
+          <div class="svp-head svp-map-head">
+            <div style="min-width:0;">
+              <h3 class="svp-head-title"><span>🗺️</span><span>交通路線圖 ＆ 園區地圖</span></h3>
+              <div class="svp-head-sub" style="color:#ccfbf1;">點圖開啟全螢幕 · 最高 600% 縮放 · 支援橫轉 90°</div>
+            </div>
+            <div class="svp-head-acts">
+              ${isEditor ? `<button type="button" class="svp-add-btn" data-mact="open-add">＋ 新增</button>` : ''}
+              <button type="button" class="svp-close-btn" data-mact="close-map">✕</button>
+            </div>
+          </div>
+
+          <div id="svp-map-tabs" class="svp-map-tabs">${tabsHtml}</div>
+          <div id="svp-map-body" class="svp-body">${bodyHtml}</div>
+        </div>
+      </div>
+    `;
+  }
+
+  // --- 真・全螢幕 600% 高倍率縮放 ＋ 拖曳 ＋ 90° 旋轉檢視器 ---
+  function openMapFullscreen(mapId) {
+    const maps = getTripMaps();
+    const target = maps.find(m => m.id === mapId) || maps[0];
+    if (!target) return;
+    lockScroll();
+    state.mapFs = {
+      mapId: target.id,
+      zoom: 1,
+      panX: 0,
+      panY: 0,
+      rot: 0,
+      hudHidden: false
+    };
+    renderMapFullscreen();
+  }
+
+  function closeMapFullscreen() {
+    if (!state.mapFs) return;
+    state.mapFs = null;
+    state.mapDrag.active = false;
+    if (mapFsHostEl) mapFsHostEl.innerHTML = '';
+    unlockScroll();
+  }
+
+  function applyMapFsTransform(smooth = false) {
+    const fs = state.mapFs;
+    const canvas = document.getElementById('svp-mapfs-canvas');
+    const pctEl = document.getElementById('svp-mapfs-pct');
+    if (!fs || !canvas) return;
+    canvas.style.transition = smooth ? 'transform 0.18s cubic-bezier(0.22, 1, 0.36, 1)' : 'none';
+    canvas.style.transform = `translate3d(${fs.panX}px, ${fs.panY}px, 0) scale(${fs.zoom}) rotate(${fs.rot}deg)`;
+    if (pctEl) pctEl.textContent = `${Math.round(fs.zoom * 100)}%`;
+  }
+
+  function renderMapFullscreen() {
+    if (!mapFsHostEl || !state.mapFs) {
+      if (mapFsHostEl) mapFsHostEl.innerHTML = '';
+      return;
+    }
+    const fs = state.mapFs;
+    const maps = getTripMaps();
+    const cur = maps.find(m => m.id === fs.mapId) || maps[0];
+    if (!cur) {
+      closeMapFullscreen();
+      return;
+    }
+    const cm = getMapCatMeta(cur.cat);
+    const hudCls = fs.hudHidden ? 'svp-mapfs-hud-hidden' : '';
+
+    const pillsHtml = maps.length > 1
+      ? `
+        <div class="svp-mapfs-pills svp-no-scroll">
+          ${maps.map(m => {
+            const c = getMapCatMeta(m.cat);
+            return `
+              <button type="button" class="svp-mapfs-pill ${m.id === cur.id ? 'svp-active' : ''}" data-fsact="switch" data-mid="${esc(m.id)}">
+                ${c.icon} ${esc(m.title)}
+              </button>
+            `;
+          }).join('')}
+        </div>
+      `
+      : '';
+
+    const topHtml = `
+      <div class="svp-mapfs-top-row">
+        <div style="min-width:0;flex:1;">
+          <div class="svp-staff-title">${cm.icon} ${esc(cur.title)}</div>
+          <div style="font-size:11px;font-weight:700;color:#94a3b8;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+            雙指縮放 / 拖曳平移 / 雙擊放大 · 單擊隱藏上下介面
+          </div>
+        </div>
+        <button type="button" class="svp-staff-close" data-fsact="close">
+          <span>✕</span><span>關閉</span>
+        </button>
+      </div>
+      ${pillsHtml}
+    `;
+
+    // 全螢幕切換多張圖時局部更新，避免重跑進場閃爍
+    const existingStage = document.getElementById('svp-mapfs-stage');
+    if (existingStage) {
+      const topEl = document.getElementById('svp-mapfs-top');
+      const imgEl = document.getElementById('svp-mapfs-img');
+      if (topEl) topEl.innerHTML = topHtml;
+      if (imgEl) {
+        imgEl.src = cur.url;
+        imgEl.alt = cur.title || '路線圖';
+      }
+      applyMapFsTransform(false);
+      return;
+    }
+
+    mapFsHostEl.innerHTML = `
+      <div class="svp-mapfs-backdrop">
+        <div id="svp-mapfs-top" class="svp-mapfs-top ${hudCls}">${topHtml}</div>
+
+        <div id="svp-mapfs-stage" class="svp-mapfs-stage" data-fsact="toggle-hud">
+          <div id="svp-mapfs-canvas" class="svp-mapfs-canvas">
+            <img id="svp-mapfs-img" class="svp-mapfs-img" src="${esc(cur.url)}" alt="${esc(cur.title)}" />
+          </div>
+        </div>
+
+        <div id="svp-mapfs-foot" class="svp-mapfs-foot ${hudCls}">
+          <button type="button" class="svp-mapfs-btn" data-fsact="zoom-out">－</button>
+          <button type="button" id="svp-mapfs-pct" class="svp-mapfs-btn svp-tnum" style="min-width:64px;" data-fsact="zoom-reset">${Math.round(fs.zoom * 100)}%</button>
+          <button type="button" class="svp-mapfs-btn" data-fsact="zoom-in">＋</button>
+          <button type="button" class="svp-mapfs-btn svp-rot-btn" data-fsact="rotate">
+            <span>🔄</span><span>橫轉 90°</span>
+          </button>
+        </div>
+      </div>
+    `;
+    applyMapFsTransform(false);
+  }
+
+  function handleMapChange(e) {
+    const t = e.target;
+    if (!t) return;
+    if (t.hasAttribute('data-svp-map-quick-upload')) {
+      uploadTransitMapFiles(t.files, true);
+      t.value = '';
+    } else if (t.hasAttribute('data-svp-map-form-upload')) {
+      uploadTransitMapFiles(t.files, false);
+      t.value = '';
+    }
+  }
+
+  function handleMapKeydown(e) {
+    if (e.key === 'Enter' && !e.isComposing && state.mapAddingMode) {
+      if (e.target && e.target.tagName === 'INPUT') {
+        e.preventDefault();
+        saveMapForm();
+      }
+    }
+  }
+
+  function handleMapClick(e) {
+    const vm = state.vm;
+    if (!vm) return;
+
+    if (e.target && e.target.getAttribute && e.target.getAttribute('data-mact') === 'close-map-bg') {
+      closeMapDrawer();
+      return;
+    }
+
+    const el = e.target.closest ? e.target.closest('[data-mact]') : null;
+    if (!el) return;
+    const act = el.getAttribute('data-mact');
+    if (act === 'close-map-bg') return;
+
+    if (act === 'close-map') {
+      closeMapDrawer();
+    } else if (act === 'switch-tab') {
+      state.mapTab = el.getAttribute('data-tab') || 'saved';
+      renderMapDrawer(true);
+    } else if (act === 'open-add') {
+      if (state.mapAddingMode && !state.mapEditId) {
+        state.mapAddingMode = false;
+        state.mapDraft = null;
+        renderMapDrawer(false);
+      } else {
+        openMapForm(null);
+      }
+    } else if (act === 'cancel-form') {
+      state.mapAddingMode = false;
+      state.mapEditId = null;
+      state.mapDraft = null;
+      renderMapDrawer(false);
+    } else if (act === 'save-form') {
+      saveMapForm();
+    } else if (act === 'open-fs') {
+      openMapFullscreen(el.getAttribute('data-mid'));
+    } else if (act === 'edit-map' && vm.isEditor) {
+      e.stopPropagation();
+      const mid = el.getAttribute('data-mid');
+      const found = getTripMaps().find(m => m.id === mid);
+      if (found) openMapForm(found);
+    } else if (act === 'del-map' && vm.isEditor) {
+      e.stopPropagation();
+      const mid = el.getAttribute('data-mid');
+      const list = vm.tripData?.transitMaps || [];
+      const idx = list.findIndex(m => m && m.id === mid);
+      if (idx !== -1) {
+        const title = list[idx]?.title || '此路線圖';
+        const doDel = () => {
+          vm.tripData.transitMaps.splice(idx, 1);
+          renderMapDrawer(false);
+          showToast('🗑️ 已移除路線圖');
+        };
+        if (typeof vm.customConfirm === 'function') {
+          vm.customConfirm(`確定要刪除「${title}」嗎？`, doDel);
+        } else {
+          doDel();
+        }
+      }
+    }
+  }
+
+  function handleMapFsClick(e) {
+    const fs = state.mapFs;
+    if (!fs) return;
+    const el = e.target.closest ? e.target.closest('[data-fsact]') : null;
+    if (!el) return;
+    const act = el.getAttribute('data-fsact');
+
+    if (act === 'toggle-hud') {
+      if (state.mapDrag.moved) return;
+      fs.hudHidden = !fs.hudHidden;
+      const topEl = document.getElementById('svp-mapfs-top');
+      const footEl = document.getElementById('svp-mapfs-foot');
+      if (topEl) topEl.classList.toggle('svp-mapfs-hud-hidden', fs.hudHidden);
+      if (footEl) footEl.classList.toggle('svp-mapfs-hud-hidden', fs.hudHidden);
+    } else if (act === 'close') {
+      closeMapFullscreen();
+    } else if (act === 'switch') {
+      fs.mapId = el.getAttribute('data-mid') || fs.mapId;
+      fs.zoom = 1; fs.panX = 0; fs.panY = 0; fs.rot = 0;
+      renderMapFullscreen();
+    } else if (act === 'zoom-in') {
+      fs.zoom = Math.min(6, +(fs.zoom + 0.65).toFixed(2));
+      applyMapFsTransform(true);
+    } else if (act === 'zoom-out') {
+      fs.zoom = Math.max(1, +(fs.zoom - 0.65).toFixed(2));
+      if (fs.zoom <= 1) { fs.panX = 0; fs.panY = 0; }
+      applyMapFsTransform(true);
+    } else if (act === 'zoom-reset') {
+      fs.zoom = 1; fs.panX = 0; fs.panY = 0; fs.rot = 0;
+      applyMapFsTransform(true);
+    } else if (act === 'rotate') {
+      fs.rot = (fs.rot + 90) % 360;
+      fs.panX = 0; fs.panY = 0;
+      applyMapFsTransform(true);
+      showToast(fs.rot % 180 === 90 ? '🔄 已切換橫向檢視' : '🔄 已恢復直向檢視');
+    }
+  }
+
+  function handleMapFsWheel(e) {
+    const fs = state.mapFs;
+    if (!fs) return;
+    if (e.target && e.target.closest && e.target.closest('.svp-mapfs-top, .svp-mapfs-foot')) return;
+    e.preventDefault();
+    const delta = e.deltaY < 0 ? 0.45 : -0.45;
+    fs.zoom = Math.min(6, Math.max(1, +(fs.zoom + delta).toFixed(2)));
+    if (fs.zoom <= 1) { fs.panX = 0; fs.panY = 0; }
+    applyMapFsTransform(true);
+  }
+
+  function handleMapFsDblClick(e) {
+    const fs = state.mapFs;
+    if (!fs) return;
+    if (e.target && e.target.closest && e.target.closest('button')) return;
+    if (fs.zoom > 1.2) {
+      fs.zoom = 1; fs.panX = 0; fs.panY = 0;
+    } else {
+      fs.zoom = 2.6;
+    }
+    applyMapFsTransform(true);
+  }
+
+  function handleMapFsMouseDown(e) {
+    const fs = state.mapFs;
+    if (!fs) return;
+    if (e.target && e.target.closest && e.target.closest('button')) return;
+    e.preventDefault();
+    state.mapDrag.active = true;
+    state.mapDrag.moved = false;
+    state.mapDrag.startX = e.clientX;
+    state.mapDrag.startY = e.clientY;
+    state.mapDrag.origPanX = fs.panX;
+    state.mapDrag.origPanY = fs.panY;
+    const stageEl = document.getElementById('svp-mapfs-stage');
+    if (stageEl) stageEl.classList.add('svp-dragging');
+  }
+
+  function handleMapFsMouseMove(e) {
+    const fs = state.mapFs;
+    if (!fs || !state.mapDrag.active) return;
+    const dx = e.clientX - state.mapDrag.startX;
+    const dy = e.clientY - state.mapDrag.startY;
+    if (Math.abs(dx) > 4 || Math.abs(dy) > 4) state.mapDrag.moved = true;
+    if (fs.zoom > 1 || fs.rot % 180 !== 0) {
+      fs.panX = state.mapDrag.origPanX + dx;
+      fs.panY = state.mapDrag.origPanY + dy;
+      applyMapFsTransform(false);
+    }
+  }
+
+  function handleMapFsMouseUp() {
+    if (!state.mapDrag.active) return;
+    state.mapDrag.active = false;
+    const stageEl = document.getElementById('svp-mapfs-stage');
+    if (stageEl) stageEl.classList.remove('svp-dragging');
+  }
+
+  function handleMapFsTouchStart(e) {
+    const fs = state.mapFs;
+    if (!fs) return;
+    if (e.target && e.target.closest && e.target.closest('button')) return;
+
+    if (e.touches.length === 2) {
+      e.preventDefault();
+      state.mapDrag.active = true;
+      state.mapDrag.moved = true;
+      state.mapDrag.pinchDist = Math.hypot(
+        e.touches[0].clientX - e.touches[1].clientX,
+        e.touches[0].clientY - e.touches[1].clientY
+      );
+      state.mapDrag.pinchZoom = fs.zoom;
+    } else if (e.touches.length === 1) {
+      const now = Date.now();
+      if (now - state.mapDrag.lastTap < 280) {
+        e.preventDefault();
+        state.mapDrag.lastTap = 0;
+        if (fs.zoom > 1.2) { fs.zoom = 1; fs.panX = 0; fs.panY = 0; }
+        else { fs.zoom = 2.6; }
+        applyMapFsTransform(true);
+        return;
+      }
+      state.mapDrag.lastTap = now;
+      state.mapDrag.active = true;
+      state.mapDrag.moved = false;
+      state.mapDrag.startX = e.touches[0].clientX;
+      state.mapDrag.startY = e.touches[0].clientY;
+      state.mapDrag.origPanX = fs.panX;
+      state.mapDrag.origPanY = fs.panY;
+    }
+  }
+
+  function handleMapFsTouchMove(e) {
+    const fs = state.mapFs;
+    if (!fs || !state.mapDrag.active) return;
+    if (e.target && e.target.closest && e.target.closest('.svp-mapfs-pills')) return;
+    e.preventDefault();
+
+    if (e.touches.length === 2 && state.mapDrag.pinchDist > 0) {
+      const dist = Math.hypot(
+        e.touches[0].clientX - e.touches[1].clientX,
+        e.touches[0].clientY - e.touches[1].clientY
+      );
+      fs.zoom = Math.min(6, Math.max(1, +(state.mapDrag.pinchZoom * (dist / state.mapDrag.pinchDist)).toFixed(2)));
+      if (fs.zoom <= 1) { fs.panX = 0; fs.panY = 0; }
+      applyMapFsTransform(false);
+    } else if (e.touches.length === 1) {
+      const dx = e.touches[0].clientX - state.mapDrag.startX;
+      const dy = e.touches[0].clientY - state.mapDrag.startY;
+      if (Math.abs(dx) > 4 || Math.abs(dy) > 4) state.mapDrag.moved = true;
+      if (fs.zoom > 1 || fs.rot % 180 !== 0) {
+        fs.panX = state.mapDrag.origPanX + dx;
+        fs.panY = state.mapDrag.origPanY + dy;
+        applyMapFsTransform(false);
+      }
+    }
+  }
+
+  function handleMapFsTouchEnd() {
+    state.mapDrag.active = false;
+    state.mapDrag.pinchDist = 0;
+  }
+
+  // ==========================================================================
   // 10. 安全啟動器：掛載 Vue 3 監聽並持續監控左下角工具列完成按鈕替換
   // ==========================================================================
   function findVueProxy() {
@@ -2063,7 +3211,7 @@
       appEl.__vueParentComponent?.proxy
     ];
     for (const p of candidates) {
-      if (p && 'tripData' in p && 'appState' in p) return p;
+      if (p && 'tripData' in p && 'appState' in p && 'currentView' in p) return p;
     }
     return null;
   }
@@ -2073,8 +3221,12 @@
     injectStyles();
     ensureOverlayDom();
 
-    // 鍵盤操作支援（ESC 依序關閉亮票燈箱 ➔ 關閉票夾；左右鍵切換多張 QR）
+    // 鍵盤操作支援（ESC 依序關閉全螢幕路線圖／亮票燈箱 ➔ 關閉路線圖／票夾；左右鍵切換多張 QR）
     document.addEventListener('keydown', (e) => {
+      if (state.mapFs) {
+        if (e.key === 'Escape') closeMapFullscreen();
+        return;
+      }
       if (state.showStaff) {
         if (e.key === 'Escape') {
           closeStaffView();
@@ -2089,15 +3241,18 @@
         }
         return;
       }
-      if (e.key === 'Escape' && state.walletOpen) {
-        closeWallet();
+      if (e.key === 'Escape') {
+        if (state.mapOpen) closeMapDrawer();
+        else if (state.walletOpen) closeWallet();
       }
     });
 
-    // 監聽資料與狀態變化，即時更新左下角張數徽章與票夾內容
+    // 監聽資料與狀態變化，即時更新左下角按鈕、票夾與路線圖內容
     if (typeof vm.$watch === 'function') {
       vm.$watch(() => vm.appState, (appState) => {
         if (appState !== 'TRIP') {
+          closeMapFullscreen();
+          closeMapDrawer();
           closeStaffView();
           closeWallet();
         }
@@ -2106,6 +3261,7 @@
 
       vm.$watch(() => vm.isEditor, () => {
         if (state.walletOpen) renderWallet();
+        if (state.mapOpen) renderMapDrawer(false);
       }, { flush: 'post' });
 
       vm.$watch(
@@ -2124,15 +3280,23 @@
         },
         { deep: true, flush: 'post' }
       );
+
+      vm.$watch(
+        () => vm.tripData?.transitMaps,
+        () => {
+          if (state.mapOpen && !state.mapAddingMode) renderMapDrawer(false);
+        },
+        { deep: true, flush: 'post' }
+      );
     }
 
-    // 持續偵測 travel-plugin.js 工具列是否掛載完成，確保 100% 接管「🚆 動線」位置
+    // 持續偵測 travel-plugin.js 工具列是否掛載完成，確保 100% 接管「🚆 動線」與「📋 速抄」位置
     syncDockButton();
     let dockChecks = 0;
     state.dockCheckTimer = setInterval(() => {
       dockChecks += 1;
       syncDockButton();
-      if (document.getElementById('svp-btn-wallet') || dockChecks > 60) {
+      if ((document.getElementById('svp-btn-wallet') && document.getElementById('svp-btn-map')) || dockChecks > 60) {
         clearInterval(state.dockCheckTimer);
       }
     }, 150);
