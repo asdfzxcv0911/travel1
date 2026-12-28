@@ -34,6 +34,15 @@
 
   const EXPENSE_CATEGORIES = [
     { name: '機票', icon: '✈️', color: '#3b82f6' },
+    { name: '住宿', icon: '🏨', color: '#8b5cf6' },
+    { name: '交通', icon: '🚅', color: '#10b981' },
+    { name: '餐飲', icon: '🍔', color: '#f59e0b' },
+    { name: '門票', icon: '🎟️', color: '#f43f5e' },
+    { name: '購物', icon: '🛍️', color: '#ec4899' },
+    { name: '娛樂', icon: '🎡', color: '#06b6d4' },
+    { name: '其他', icon: '📄', color: '#64748b' }
+  ];
+
   // 與 itinerary-plugin.js 一致的風格 A 彩色前置提示詞色票與自訂調色盤
   const PREFIX_COLOR_PALETTES = {
     sky:    { bg: '#f0f9ff', border: '#7dd3fc', text: '#0369a1' },
@@ -319,6 +328,13 @@
 
   function formatDurationCN(val) {
     const m = parseInt(val, 10);
+    if (isNaN(m) || m <= 0) return '';
+    if (m < 60) return `${m}分鐘`;
+    const h = Math.floor(m / 60);
+    const rm = m % 60;
+    return rm > 0 ? `${h}小時${rm}分` : `${h}小時`;
+  }
+
   function renderPrefixTagHtml(tagStr, customTags) {
     const clean = String(tagStr || '').trim();
     if (!clean) return '';
