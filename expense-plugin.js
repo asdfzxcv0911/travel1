@@ -1,15 +1,16 @@
-/**
+\/**
  * ============================================================================
  * 智慧旅遊計畫 - 花費預算金融看板與快編獨立外掛 (expense-plugin.js)
  * 架構：IIFE + Vue 3 Instance Safe Hooking + Non-Invasive Isolated DOM
- * 特點：完全不修改 index.html，100% 沿用雲端資料庫結構並與【購物】轉入記帳無縫連動
- * 內含 6 大實戰升級（新版 A）：
+ * 特點：完全不修改 index.html 與其他外掛，100% 相容既有花費資料
+ * 內含 7 大實戰升級（新版 A ＋ 整筆多人平分）：
  *   1. 💳 金融級緊湊總覽儀表板：總花費、人均分攤、多色分類佔比條、人數快設膠囊
- *   2. 🎯 旅程總預算進度條：同時顯示「使用 % 數」、「剩餘 / 超支金額」與「預算上限」並自動存雲端
- *   3. 🏷️ 新版 A 橫滑雙行分類膠囊：每顆同時呈現「圖示＋分類＋% 數」與「台幣金額」，點擊立即快篩
- *   4. 📊 雙視圖切換（「📋 明細」⇄「📊 分組」折疊查帳）＋ 標題列整合「👀 公開 / 🔒 共編」開關
- *   5. ✏️ 正中央快編視窗：8 大分類大圖示快選、幣別即時匯率、多人數明細即時試算、備選不計入切換
- *   6. 📋 一鍵複製「LINE 旅遊花費總結」＋ Vue post-flush 零閃爍渲染 ＋ 預覽隱藏原始切換鈕
+ *   2. ✂️ 整筆多人平分 ＆ 加入我的支出（方案 A）：保留整筆原額、自動算出每人金額、可自選我占幾份並一鍵併入個人支出
+ *   3. 🎯 旅程總預算進度條：同時顯示「使用 % 數」、「剩餘 / 超支金額」與「預算上限」並自動存雲端
+ *   4. 🏷️ 新版 A 橫滑雙行分類膠囊：每顆同時呈現「圖示＋分類＋% 數」與「台幣金額」，點擊立即快篩
+ *   5. 📊 雙視圖切換（「📋 明細」⇄「📊 分組」折疊查帳）＋ 標題列整合「👀 公開 / 🔒 共編」開關
+ *   6. ✏️ 正中央快編視窗：8 大分類大圖示快選、幣別即時匯率、多人數明細與平分即時試算
+ *   7. 📋 一鍵複製「LINE 旅遊花費總結」與單筆平分明細 ＋ Vue post-flush 零閃爍渲染
  * ============================================================================
  */
 (() => {
@@ -20,7 +21,7 @@
   window.__SMART_EXPENSE_PLUGIN_LOADED__ = true;
 
   // ==========================================================================
-  // 1. 常數設定與外掛獨立狀態管理
+  // 1. 基礎常數、幣別備援與外掛獨立狀態管理
   // ==========================================================================
   const CATEGORIES = [
     { name: '機票', icon: '✈️', color: '#3b82f6' },
@@ -34,12 +35,12 @@
   ];
 
   const PAX_TYPES = [
-    { key: 'adult',   label: '👨 大人', short: '大人(13+)', color: '#2563eb' },
-    { key: 'elder',   label: '👴 長者', short: '長者(65+)', color: '#7c3aed' },
-    { key: 'child',   label: '👦 小孩', short: '小孩(6-12)', color: '#059669' },
-    { key: 'toddler', label: '👶 幼兒', short: '幼兒(2-6)', color: '#d97706' },
-    { key: 'infant',  label: '🍼 嬰兒', short: '嬰兒(0-2)', color: '#db2777' },
-    { key: 'single',  label: '🏷️ 單筆', short: '單筆(不乘人數)', color: '#475569' }
+    { key: 'adult',   label: '👨 大人', fullLabel: '👨 大人 (13+)', color: '#2563eb' },
+    { key: 'elder',   label: '👴 長者', fullLabel: '👴 長者 (65+)', color: '#7c3aed' },
+    { key: 'child',   label: '👦 小孩', fullLabel: '👦 小孩 (6-12)', color: '#059669' },
+    { key: 'toddler', label: '👶 幼兒', fullLabel: '👶 幼兒 (2-6)', color: '#d97706' },
+    { key: 'infant',  label: '🍼 嬰兒', fullLabel: '🍼 嬰兒 (0-2)', color: '#db2777' },
+    { key: 'single',  label: '🏷️ 單筆', fullLabel: '🏷️ 單筆總額',   color: '#475569' }
   ];
 
   const FALLBACK_RATES = {
@@ -63,17 +64,19 @@
 
   const state = {
     vm: null,
-    proMode: true,           // 編輯模式下暫看原始花費頁開關（預覽與分享一律強制為 true）
-    settingsOpen: false,     // 編輯模式右上角「⚙️」展開狀態
-    viewMode: 'list',        // 'list' (明細) | 'group' (依分類分組)
-    filterCat: 'ALL',        // 'ALL' | 分類名稱
-    collapsedGroups: {},     // 分組模式收合狀態 { [catName]: true }
-    activeModal: null,       // 'edit' | 'pax' | 'budget' | null
-    editDraft: null,         // 新增 / 編輯花費草稿
-    editOriginalId: null,    // null 代表新增，其餘為現有項目 ID
+    proMode: true,             // 編輯模式下暫看原始花費頁開關（預覽與分享一律為 true）
+    settingsOpen: false,       // 編輯模式右上角「⚙️」展開狀態
+    viewMode: 'list',          // 'list' (明細卡片) | 'group' (依分類折疊分組)
+    filterCat: 'ALL',          // 'ALL' | 分類名稱
+    collapsedGroups: {},       // 分組模式的收合狀態 { [catName]: true }
+    activeModal: null,         // 'edit' | 'pax' | 'budget' | null
+    editOriginalId: null,      // null 表示新增，否則為編輯既有花費 ID
+    editDraft: null,           // 編輯表單暫存草稿
     microQueued: false,
     lastStageHtml: '',
     toastTimer: null,
+    scrollLocked: false,
+    savedScrollY: 0,
     bodyPrevOverflow: '',
     htmlPrevOverflow: '',
     nativeViewEl: null
@@ -84,7 +87,7 @@
   let modalHostEl = null;
 
   // ==========================================================================
-  // 2. 通用計算、幣別、人數與 LINE 總結工具函式
+  // 2. 通用工具、幣別匯率、人數與「方案 A 整筆平分」核心計算引擎
   // ==========================================================================
   function esc(str) {
     if (str === null || str === undefined) return '';
@@ -96,7 +99,7 @@
       .replace(/'/g, '&#39;');
   }
 
-  function genId(prefix = 'ep_') {
+  function genId(prefix = 'exp_') {
     return prefix + Math.random().toString(36).slice(2, 11);
   }
 
@@ -127,41 +130,12 @@
     }
   }
 
-  function ensureExpenseSettings() {
-    const td = state.vm?.tripData;
-    if (!td) return { isPublic: false, pax: { adult: 0, elder: 0, child: 0, toddler: 0, infant: 0 }, budgetTWD: 0 };
-    if (!td.expenseSettings || typeof td.expenseSettings !== 'object') {
-      td.expenseSettings = {
-        isPublic: false,
-        pax: { adult: 0, elder: 0, child: 0, toddler: 0, infant: 0 },
-        currency: 'TWD',
-        budgetTWD: 0
-      };
-    }
-    if (!td.expenseSettings.pax || typeof td.expenseSettings.pax !== 'object') {
-      td.expenseSettings.pax = { adult: 0, elder: 0, child: 0, toddler: 0, infant: 0 };
-    }
-    ['adult', 'elder', 'child', 'toddler', 'infant'].forEach(k => {
-      if (td.expenseSettings.pax[k] === undefined || td.expenseSettings.pax[k] === null) {
-        td.expenseSettings.pax[k] = 0;
-      }
-    });
-    return td.expenseSettings;
+  function getCatMeta(catName) {
+    return CATEGORIES.find(c => c.name === catName) || CATEGORIES[CATEGORIES.length - 1];
   }
 
-  function getPax() {
-    const pax = state.vm?.tripData?.expenseSettings?.pax || {};
-    return {
-      adult: Math.max(0, Number(pax.adult) || 0),
-      elder: Math.max(0, Number(pax.elder) || 0),
-      child: Math.max(0, Number(pax.child) || 0),
-      toddler: Math.max(0, Number(pax.toddler) || 0),
-      infant: Math.max(0, Number(pax.infant) || 0)
-    };
-  }
-
-  function getBudgetTWD() {
-    return Math.max(0, Number(state.vm?.tripData?.expenseSettings?.budgetTWD) || 0);
+  function getPaxMeta(typeKey) {
+    return PAX_TYPES.find(p => p.key === typeKey) || PAX_TYPES[PAX_TYPES.length - 1];
   }
 
   function getRatesMap() {
@@ -183,7 +157,7 @@
     if (d.includes('韓') || d.includes('首爾') || d.includes('釜山') || d.includes('濟州')) return 'KRW';
     if (d.includes('泰') || d.includes('曼谷') || d.includes('清邁')) return 'THB';
     if (d.includes('美') || d.includes('紐約') || d.includes('洛杉磯')) return 'USD';
-    if (d.includes('歐') || d.includes('法') || d.includes('德') || d.includes('義') || d.includes('瑞')) return 'EUR';
+    if (d.includes('歐') || d.includes('法') || d.includes('德') || d.includes('義')) return 'EUR';
     if (d.includes('港') && !d.includes('連港')) return 'HKD';
     if (d.includes('澳門')) return 'MOP';
     if (d.includes('澳')) return 'AUD';
@@ -192,52 +166,75 @@
     return 'TWD';
   }
 
-  function getCatMeta(catName) {
-    return CATEGORIES.find(c => c.name === catName) || CATEGORIES[CATEGORIES.length - 1];
+  function ensureExpenseSettings() {
+    const td = state.vm?.tripData;
+    if (!td) return { isPublic: false, budgetTWD: 0, pax: { adult: 2, elder: 0, child: 0, toddler: 0, infant: 0 } };
+    if (!td.expenseSettings || typeof td.expenseSettings !== 'object') {
+      td.expenseSettings = {
+        isPublic: false,
+        budgetTWD: 0,
+        pax: { adult: 2, elder: 0, child: 0, toddler: 0, infant: 0 }
+      };
+    }
+    if (!td.expenseSettings.pax || typeof td.expenseSettings.pax !== 'object') {
+      td.expenseSettings.pax = { adult: 2, elder: 0, child: 0, toddler: 0, infant: 0 };
+    }
+    return td.expenseSettings;
   }
 
-  function getPaxMeta(typeKey) {
-    return PAX_TYPES.find(p => p.key === typeKey) || PAX_TYPES[PAX_TYPES.length - 1];
+  function getPaxObj() {
+    const p = state.vm?.tripData?.expenseSettings?.pax || {};
+    return {
+      adult: Math.max(0, Number(p.adult) || 0),
+      elder: Math.max(0, Number(p.elder) || 0),
+      child: Math.max(0, Number(p.child) || 0),
+      toddler: Math.max(0, Number(p.toddler) || 0),
+      infant: Math.max(0, Number(p.infant) || 0)
+    };
   }
 
   function getMult(typeKey) {
     if (typeKey === 'single') return 1;
-    const p = getPax();
+    const p = getPaxObj();
     return Math.max(0, Number(p[typeKey]) || 0);
   }
 
+  function getHeadcount() {
+    const p = getPaxObj();
+    return p.adult + p.elder + p.child + p.toddler + p.infant;
+  }
+
   function getPaxShortText() {
-    const p = getPax();
+    const p = getPaxObj();
     const adults = p.adult + p.elder;
     const kids = p.child + p.toddler + p.infant;
     const parts = [];
     if (adults > 0) parts.push(`${adults}大`);
     if (kids > 0) parts.push(`${kids}小`);
-    return parts.length > 0 ? parts.join('') : '設定人數';
+    return parts.length > 0 ? parts.join('') : '0人';
   }
 
-  function getHeadcount() {
-    const p = getPax();
-    return p.adult + p.elder + p.child + p.toddler + p.infant;
+  function getBudgetTWD() {
+    return Math.max(0, Number(state.vm?.tripData?.expenseSettings?.budgetTWD) || 0);
   }
 
   function fmtMoney(val, code = 'TWD') {
     const n = Number(val) || 0;
-    try {
-      const digits = (code === 'TWD' || code === 'JPY' || code === 'KRW') ? 0 : 2;
-      return new Intl.NumberFormat('zh-TW', {
-        style: 'currency',
-        currency: code,
-        maximumFractionDigits: digits
-      }).format(n);
-    } catch (e) {
-      return `${code} ${Math.round(n).toLocaleString('zh-TW')}`;
-    }
+    const symMap = {
+      TWD: 'NT$', JPY: '¥', KRW: '₩', USD: 'US$', THB: '฿',
+      EUR: '€', HKD: 'HK$', MOP: 'MOP$', AUD: 'A$', GBP: '£', CNY: '¥'
+    };
+    const sym = symMap[code] || `${code} `;
+    const digits = (code === 'TWD' || code === 'JPY' || code === 'KRW') ? 0 : 2;
+    return `${sym}${n.toLocaleString('zh-TW', { maximumFractionDigits: digits })}`;
   }
 
   function calcExpForeign(exp) {
     const details = Array.isArray(exp?.details) ? exp.details : [];
-    return details.reduce((sum, d) => sum + (Number(d?.price) || 0) * getMult(d?.type || 'single'), 0);
+    return details.reduce((s, d) => {
+      if (!d) return s;
+      return s + (Number(d.price) || 0) * getMult(d.type || 'single');
+    }, 0);
   }
 
   function calcExpTWD(exp) {
@@ -250,18 +247,97 @@
     return Math.round(foreign * (isNaN(rate) ? 1 : rate));
   }
 
+  /**
+   * 方案 A 核心：計算單筆花費的整筆原額、平分每人金額、我的份額與待向他人收回金額
+   */
+  function calcExpSplit(exp) {
+    const grossForeign = calcExpForeign(exp);
+    const grossTWD = calcExpTWD(exp);
+    const sp = exp?.split;
+    const isIncluded = exp?.isIncluded !== false;
+
+    if (!sp || !sp.enabled) {
+      return {
+        isSplit: false,
+        splitBy: 1,
+        myShares: 1,
+        grossForeign,
+        grossTWD,
+        perForeign: grossForeign,
+        perTWD: grossTWD,
+        myForeign: grossForeign,
+        myTWD: grossTWD,
+        othersForeign: 0,
+        othersTWD: 0,
+        addedToMine: true,
+        settled: false,
+        isCounted: isIncluded,
+        effectiveTWD: isIncluded ? grossTWD : 0
+      };
+    }
+
+    const splitBy = Math.max(2, parseInt(sp.splitBy, 10) || 2);
+    const rawMy = sp.myShares !== undefined && sp.myShares !== null ? Number(sp.myShares) : 1;
+    const myShares = Math.min(splitBy, Math.max(0, isNaN(rawMy) ? 1 : rawMy));
+    const perForeign = grossForeign / splitBy;
+    const perTWD = Math.round(grossTWD / splitBy);
+    const myForeign = (grossForeign * myShares) / splitBy;
+    const myTWD = Math.round((grossTWD * myShares) / splitBy);
+    const othersForeign = Math.max(0, grossForeign - myForeign);
+    const othersTWD = Math.max(0, grossTWD - myTWD);
+    const addedToMine = sp.addedToMine !== false;
+    const settled = Boolean(sp.settled);
+    const isCounted = Boolean(isIncluded && addedToMine);
+
+    return {
+      isSplit: true,
+      splitBy,
+      myShares,
+      grossForeign,
+      grossTWD,
+      perForeign,
+      perTWD,
+      myForeign,
+      myTWD,
+      othersForeign,
+      othersTWD,
+      addedToMine,
+      settled,
+      isCounted,
+      effectiveTWD: isCounted ? myTWD : 0
+    };
+  }
+
   function computeSummary() {
     const all = Array.isArray(state.vm?.tripData?.expenses)
       ? state.vm.tripData.expenses.filter(Boolean)
       : [];
     const included = all.filter(e => e.isIncluded !== false);
-    const totalTWD = included.reduce((s, e) => s + calcExpTWD(e), 0);
+
+    let totalTWD = 0;
+    let grossTotalTWD = 0;
+    let pendingCollectTWD = 0;
+    let pendingAddCount = 0;
+    let hasAnySplit = false;
+
+    all.forEach(e => {
+      const sp = calcExpSplit(e);
+      if (sp.isSplit) hasAnySplit = true;
+      if (e.isIncluded !== false) {
+        grossTotalTWD += sp.grossTWD;
+        totalTWD += sp.effectiveTWD;
+        if (sp.isSplit && !sp.settled && sp.othersTWD > 0) {
+          pendingCollectTWD += sp.othersTWD;
+        }
+        if (sp.isSplit && !sp.addedToMine) {
+          pendingAddCount += 1;
+        }
+      }
+    });
 
     const byCat = CATEGORIES.map(cat => {
       const catAll = all.filter(e => (e.category || '其他') === cat.name);
-      const amount = catAll
-        .filter(e => e.isIncluded !== false)
-        .reduce((s, e) => s + calcExpTWD(e), 0);
+      const amount = catAll.reduce((s, e) => s + calcExpSplit(e).effectiveTWD, 0);
       const pct = totalTWD > 0 ? Math.round((amount / totalTWD) * 100) : 0;
       return { ...cat, count: catAll.length, amount, pct };
     })
@@ -276,14 +352,15 @@
     const filtered = state.filterCat === 'ALL'
       ? all
       : all.filter(e => (e.category || '其他') === state.filterCat);
-    const filteredTWD = filtered
-      .filter(e => e.isIncluded !== false)
-      .reduce((s, e) => s + calcExpTWD(e), 0);
+    const filteredTWD = filtered.reduce((s, e) => s + calcExpSplit(e).effectiveTWD, 0);
 
     const headcount = getHeadcount();
     const perPersonTWD = headcount > 0 ? Math.round(totalTWD / headcount) : 0;
 
-    return { all, included, totalTWD, filtered, filteredTWD, headcount, perPersonTWD, byCat };
+    return {
+      all, included, totalTWD, grossTotalTWD, pendingCollectTWD,
+      pendingAddCount, hasAnySplit, filtered, filteredTWD, headcount, perPersonTWD, byCat
+    };
   }
 
   function buildLineSummaryText(sum) {
@@ -291,8 +368,13 @@
     const budgetTWD = getBudgetTWD();
     const lines = [
       `💸 旅遊花費總結（${tripName}）`,
-      `總計：${fmtMoney(sum.totalTWD, 'TWD')}${sum.headcount > 0 ? `（共 ${getPaxShortText()}，人均約 ${fmtMoney(sum.perPersonTWD, 'TWD')}）` : ''}`
+      sum.hasAnySplit
+        ? `我的實際總支出：${fmtMoney(sum.totalTWD, 'TWD')}（整筆原額 ${fmtMoney(sum.grossTotalTWD, 'TWD')}）`
+        : `總計：${fmtMoney(sum.totalTWD, 'TWD')}${sum.headcount > 0 ? `（共 ${getPaxShortText()}，人均約 ${fmtMoney(sum.perPersonTWD, 'TWD')}）` : ''}`
     ];
+    if (sum.hasAnySplit && sum.pendingCollectTWD > 0) {
+      lines.push(`💰 待向他人收回：${fmtMoney(sum.pendingCollectTWD, 'TWD')}`);
+    }
     if (budgetTWD > 0) {
       const pct = Math.round((sum.totalTWD / budgetTWD) * 100);
       const diff = budgetTWD - sum.totalTWD;
@@ -309,6 +391,19 @@
     return lines.join('\n');
   }
 
+  function buildSingleSplitCopyText(exp) {
+    const sp = calcExpSplit(exp);
+    const curr = exp.currency || 'TWD';
+    const lines = [
+      `💸 ${exp.name || '平分花費'}`,
+      `整筆總額：${fmtMoney(sp.grossForeign, curr)}${curr !== 'TWD' ? `（約 ${fmtMoney(sp.grossTWD, 'TWD')}）` : ''}`,
+      `平分人數：${sp.splitBy} 人`,
+      `👉 每人金額：${fmtMoney(sp.perTWD, 'TWD')}${curr !== 'TWD' ? `（${fmtMoney(sp.perForeign, curr)}）` : ''}`
+    ];
+    if (exp.memo) lines.push(`📝 備註：${exp.memo}`);
+    return lines.join('\n');
+  }
+
   // ==========================================================================
   // 3. 獨立樣式注入（#sep-inline-stage 與 #sep-overlay-root 專屬命名空間）
   // ==========================================================================
@@ -319,6 +414,12 @@
     style.textContent = `
       [data-sep-hidden="1"] {
         display: none !important;
+      }
+
+      /* 確保主程式確認視窗層級永遠高於本外掛快編視窗 */
+      #app .fixed.inset-0[class*="z-[500]"],
+      #app .fixed.inset-0[class*="z-[999]"] {
+        z-index: 880 !important;
       }
 
       #sep-inline-stage, #sep-inline-stage *,
@@ -334,19 +435,19 @@
 
       #sep-inline-stage {
         width: 100%;
-        padding: 0 4px 28px;
+        padding: 0 2px 24px;
       }
       @media (min-width: 768px) {
-        #sep-inline-stage { padding: 0 0 32px; }
+        #sep-inline-stage { padding: 0 0 28px; }
       }
 
-      /* 頂部標題與控制列 */
+      /* 頂部標題與視圖切換列 */
       .sep-topbar {
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 6px;
-        margin-bottom: 8px;
+        margin-bottom: 9px;
         padding: 0 2px;
       }
       .sep-title-group {
@@ -361,9 +462,6 @@
         font-size: 16.5px;
         font-weight: 900;
         color: #0f172a;
-        display: flex;
-        align-items: center;
-        gap: 4px;
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
@@ -403,13 +501,6 @@
         gap: 5px;
         flex-shrink: 0;
       }
-      .sep-desktop-only { display: none; }
-      .sep-mobile-only { display: inline; }
-      @media (min-width: 520px) {
-        .sep-desktop-only { display: inline; }
-        .sep-mobile-only { display: none; }
-      }
-
       .sep-btn-ghost {
         height: 29px;
         border: 1.5px solid #cbd5e1;
@@ -425,7 +516,6 @@
         justify-content: center;
         gap: 3px;
         white-space: nowrap;
-        box-shadow: 0 1px 4px rgba(15, 23, 42, 0.05);
         transition: all 0.14s ease;
       }
       .sep-btn-ghost:hover { background: #f1f5f9; }
@@ -439,7 +529,6 @@
         border-color: #a7f3d0;
         color: #047857;
       }
-
       .sep-btn-add {
         height: 29px;
         border: none;
@@ -455,12 +544,11 @@
         justify-content: center;
         gap: 3px;
         white-space: nowrap;
-        box-shadow: 0 3px 10px rgba(5, 150, 105, 0.28);
-        transition: transform 0.14s ease, filter 0.14s ease;
+        box-shadow: 0 3px 10px rgba(5, 150, 105, 0.24);
       }
-      .sep-btn-add:hover { filter: brightness(1.06); transform: translateY(-1px); }
+      .sep-btn-add:hover { filter: brightness(1.06); }
 
-      /* 設定面板與原始模式橫幅 */
+      /* 暫切原版返回橫幅與設定條 */
       .sep-mode-banner {
         background: linear-gradient(135deg, #ecfdf5, #d1fae5);
         border: 1.5px solid #6ee7b7;
@@ -489,14 +577,12 @@
         cursor: pointer;
         white-space: nowrap;
       }
-
       .sep-settings-panel {
         background: #ffffff;
         border: 1.5px solid #e2e8f0;
         border-radius: 14px;
         padding: 9px 12px;
         margin-bottom: 9px;
-        box-shadow: 0 6px 18px rgba(15, 23, 42, 0.06);
         display: flex;
         flex-wrap: wrap;
         align-items: center;
@@ -516,14 +602,14 @@
       }
       .sep-raw-link:hover { background: #e2e8f0; }
 
-      /* 💳 深邃藍綠金融級緊湊總覽儀表板 */
+      /* 💳 金融級深邃緊湊儀表板 */
       .sep-dash {
         background: linear-gradient(135deg, #0f172a 0%, #1e293b 52%, #0f766e 100%);
         color: #ffffff;
         border-radius: 19px;
         padding: 11px 14px;
         margin-bottom: 9px;
-        box-shadow: 0 10px 26px rgba(15, 23, 42, 0.22);
+        box-shadow: 0 10px 24px rgba(15, 23, 42, 0.18);
         border: 1px solid rgba(255, 255, 255, 0.1);
       }
       .sep-dash-top {
@@ -538,8 +624,8 @@
         font-weight: 800;
         color: #a7f3d0;
         display: flex;
-        flex-wrap: wrap;
         align-items: center;
+        flex-wrap: wrap;
         gap: 5px;
       }
       .sep-dash-per {
@@ -550,7 +636,7 @@
         font-size: 24px;
         font-weight: 900;
         color: #fef08a;
-        line-height: 1.12;
+        line-height: 1.1;
         margin-top: 2px;
       }
       @media (min-width: 520px) {
@@ -565,7 +651,7 @@
       }
       .sep-dash-btn {
         border: 1px solid rgba(255, 255, 255, 0.24);
-        background: rgba(255, 255, 255, 0.15);
+        background: rgba(255, 255, 255, 0.14);
         color: #ffffff;
         border-radius: 9px;
         padding: 4px 8px;
@@ -573,31 +659,31 @@
         font-weight: 900;
         cursor: pointer;
         white-space: nowrap;
-        transition: background 0.14s ease;
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
       }
       .sep-dash-btn:hover { background: rgba(255, 255, 255, 0.26); }
-      .sep-dash-btn.sep-static { cursor: default; }
-      .sep-dash-btn.sep-static:hover { background: rgba(255, 255, 255, 0.15); }
       .sep-dash-btn.sep-yellow {
         background: #fde047;
         border-color: #fde047;
         color: #0f172a;
       }
-      .sep-dash-btn.sep-yellow:hover { background: #facc15; }
+      .sep-dash-btn.sep-yellow:hover { background: #fef08a; }
+      .sep-dash-btn.sep-static { cursor: default; }
 
-      /* 🎯 預算進度條（同時呈現 % 數與剩餘/超支及上限金額） */
+      /* 🎯 預算進度條 */
       .sep-budget-btn {
         width: 100%;
         border: none;
         border-top: 1px solid rgba(255, 255, 255, 0.14);
         background: transparent;
-        padding: 8px 0 0;
+        color: #ffffff;
         margin-top: 8px;
+        padding: 7px 0 0;
         text-align: left;
         cursor: pointer;
-        display: block;
       }
-      .sep-budget-btn.sep-static { cursor: default; }
       .sep-budget-row {
         display: flex;
         align-items: center;
@@ -610,7 +696,7 @@
         width: 100%;
         height: 5px;
         border-radius: 999px;
-        background: rgba(255, 255, 255, 0.18);
+        background: rgba(255, 255, 255, 0.16);
         overflow: hidden;
         margin-top: 5px;
       }
@@ -619,22 +705,46 @@
         border-radius: 999px;
         transition: width 0.3s ease;
       }
-      .sep-budget-set-row {
+      .sep-budget-empty {
+        margin-top: 7px;
         display: flex;
         justify-content: flex-end;
-        margin-top: 5px;
       }
-      .sep-budget-set-pill {
-        border: 1px solid rgba(255, 255, 255, 0.24);
-        background: rgba(255, 255, 255, 0.12);
-        color: #a7f3d0;
-        border-radius: 999px;
-        padding: 2px 9px;
-        font-size: 10.5px;
+
+      /* ✂️ 方案 A：整筆平分對帳條 */
+      .sep-reconcile-grid {
+        margin-top: 9px;
+        padding-top: 8px;
+        border-top: 1px solid rgba(255, 255, 255, 0.14);
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 7px;
+      }
+      .sep-reconcile-cell {
+        background: rgba(255, 255, 255, 0.1);
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        border-radius: 11px;
+        padding: 6px 9px;
+      }
+      .sep-reconcile-cell.sep-due {
+        background: rgba(244, 63, 94, 0.24);
+        border-color: rgba(253, 164, 175, 0.36);
+      }
+      .sep-reconcile-cell.sep-clear {
+        background: rgba(16, 185, 129, 0.2);
+        border-color: rgba(110, 231, 183, 0.3);
+      }
+      .sep-reconcile-lbl {
+        font-size: 9.5px;
+        font-weight: 800;
+        color: rgba(255, 255, 255, 0.78);
+      }
+      .sep-reconcile-val {
+        font-size: 13px;
         font-weight: 900;
-        cursor: pointer;
+        color: #ffffff;
+        margin-top: 1px;
       }
-      .sep-budget-set-pill:hover { background: rgba(255, 255, 255, 0.22); }
 
       /* 多色分類佔比總條 */
       .sep-stack-track {
@@ -648,13 +758,13 @@
         margin-top: 9px;
       }
 
-      /* 🏷️ 新版 A：橫滑雙行分類膠囊（同時顯示 % 數與台幣金額） */
+      /* 🏷️ 新版 A：橫滑雙行分類膠囊（圖示+名稱+% ＆ 台幣金額） */
       .sep-cat-strip {
         display: flex;
         align-items: stretch;
         gap: 6px;
         overflow-x: auto;
-        padding: 2px 2px 9px;
+        padding: 1px 2px 9px;
         touch-action: pan-x pan-y;
       }
       .sep-cat-chip {
@@ -669,11 +779,10 @@
         display: flex;
         flex-direction: column;
         justify-content: center;
-        gap: 2px;
         box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
-        transition: transform 0.14s ease, box-shadow 0.14s ease;
+        transition: all 0.14s ease;
       }
-      .sep-cat-chip:hover { transform: translateY(-1px); }
+      .sep-cat-chip:hover { border-color: #cbd5e1; }
       .sep-cat-chip.sep-active-all {
         background: #0f172a;
         border-color: #0f172a;
@@ -684,7 +793,7 @@
         align-items: center;
         gap: 4px;
         font-size: 11px;
-        font-weight: 800;
+        font-weight: 900;
         white-space: nowrap;
       }
       .sep-cat-dot {
@@ -696,30 +805,52 @@
       .sep-cat-line2 {
         font-size: 12px;
         font-weight: 900;
+        margin-top: 2px;
         white-space: nowrap;
+      }
+
+      /* 未加入我的支出提醒條 */
+      .sep-pending-banner {
+        background: #fffbeb;
+        border: 1.5px solid #fde68a;
+        color: #92400e;
+        border-radius: 12px;
+        padding: 7px 11px;
+        margin-bottom: 8px;
+        font-size: 11.5px;
+        font-weight: 800;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
       }
 
       /* 帳目卡片列表 */
       .sep-list {
         display: flex;
         flex-direction: column;
-        gap: 8px;
+        gap: 9px;
       }
       .sep-card {
         background: #ffffff;
         border: 1px solid #e2e8f0;
         border-radius: 18px;
         padding: 11px 12px;
-        box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
-        transition: box-shadow 0.15s ease;
+        box-shadow: 0 3px 12px rgba(15, 23, 42, 0.05);
       }
-      .sep-card:hover { box-shadow: 0 6px 18px rgba(15, 23, 42, 0.07); }
       .sep-card.sep-excluded {
         border-style: dashed;
         border-color: #cbd5e1;
         background: #f8fafc;
         opacity: 0.72;
       }
+      .sep-card.sep-split-added {
+        border: 1.5px solid #a7f3d0;
+      }
+      .sep-card.sep-split-pending {
+        border: 1.5px solid #fcd34d;
+      }
+
       .sep-card-row {
         display: flex;
         align-items: flex-start;
@@ -729,14 +860,14 @@
       .sep-card-left {
         display: flex;
         align-items: flex-start;
-        gap: 10px;
+        gap: 9px;
         min-width: 0;
         flex: 1;
       }
       .sep-cat-badge {
-        width: 38px;
-        height: 38px;
-        border-radius: 12px;
+        width: 36px;
+        height: 36px;
+        border-radius: 11px;
         border: 1px solid;
         display: flex;
         align-items: center;
@@ -755,10 +886,10 @@
         gap: 5px;
       }
       .sep-card-name {
-        font-size: 14.5px;
+        font-size: 14px;
         font-weight: 900;
         color: #0f172a;
-        line-height: 1.3;
+        line-height: 1.35;
         word-break: break-word;
       }
       .sep-excluded .sep-card-name {
@@ -766,13 +897,13 @@
         text-decoration: line-through;
       }
       .sep-excl-tag {
+        background: #f1f5f9;
+        color: #64748b;
+        border: 1px solid #cbd5e1;
+        border-radius: 6px;
+        padding: 0 5px;
         font-size: 9.5px;
         font-weight: 900;
-        background: #e2e8f0;
-        color: #475569;
-        padding: 1px 6px;
-        border-radius: 6px;
-        white-space: nowrap;
       }
       .sep-detail-pills {
         display: flex;
@@ -786,17 +917,18 @@
         gap: 3px;
         background: #f8fafc;
         border: 1px solid #e2e8f0;
+        color: #475569;
         border-radius: 7px;
-        padding: 2px 6px;
+        padding: 1.5px 6px;
         font-size: 10.5px;
         font-weight: 800;
-        color: #475569;
+        white-space: nowrap;
       }
       .sep-card-memo {
-        font-size: 11.5px;
+        font-size: 11px;
         font-weight: 700;
         color: #64748b;
-        margin-top: 5px;
+        margin-top: 4px;
         line-height: 1.4;
         word-break: break-word;
       }
@@ -805,7 +937,6 @@
         display: flex;
         flex-direction: column;
         align-items: flex-end;
-        gap: 3px;
         flex-shrink: 0;
         text-align: right;
       }
@@ -815,17 +946,17 @@
         color: #0f172a;
         line-height: 1.15;
       }
-      .sep-excluded .sep-card-twd { color: #94a3b8; }
       .sep-card-foreign {
         font-size: 10.5px;
         font-weight: 800;
         color: #64748b;
+        margin-top: 1px;
       }
       .sep-card-tools {
         display: flex;
         align-items: center;
         gap: 3px;
-        margin-top: 3px;
+        margin-top: 6px;
       }
       .sep-mini-btn {
         width: 24px;
@@ -844,13 +975,115 @@
       .sep-mini-btn:disabled { opacity: 0.28; cursor: not-allowed; }
       .sep-mini-btn.sep-del:hover { background: #fee2e2; color: #dc2626; }
 
-      /* 分組折疊視圖 */
+      /* ✂️ 方案 A：卡片內平分試算盒與加入我的支出控制 */
+      .sep-gross-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        background: #f1f5f9;
+        border: 1px solid #e2e8f0;
+        color: #475569;
+        border-radius: 7px;
+        padding: 2px 7px;
+        font-size: 10.5px;
+        font-weight: 800;
+      }
+      .sep-mine-badge {
+        display: inline-block;
+        padding: 1px 6px;
+        border-radius: 6px;
+        font-size: 9.5px;
+        font-weight: 900;
+        white-space: nowrap;
+        margin-bottom: 2px;
+      }
+      .sep-mine-badge.sep-in {
+        background: #d1fae5;
+        color: #065f46;
+      }
+      .sep-mine-badge.sep-out {
+        background: #fef3c7;
+        color: #92400e;
+      }
+      .sep-split-box {
+        margin-top: 9px;
+        background: #f8fafc;
+        border: 1px solid #e2e8f0;
+        border-radius: 12px;
+        padding: 7px 10px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .sep-split-per {
+        font-size: 12.5px;
+        font-weight: 900;
+        color: #0f172a;
+        margin-top: 1px;
+      }
+      .sep-split-foot {
+        margin-top: 8px;
+        padding-top: 8px;
+        border-top: 1px solid #f1f5f9;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      .sep-addmine-btn {
+        border: 1.5px solid;
+        border-radius: 10px;
+        padding: 4px 10px;
+        font-size: 11px;
+        font-weight: 900;
+        cursor: pointer;
+        white-space: nowrap;
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        transition: filter 0.14s ease;
+      }
+      .sep-addmine-btn:hover { filter: brightness(0.96); }
+      .sep-addmine-btn.sep-added {
+        background: #059669;
+        border-color: #059669;
+        color: #ffffff;
+      }
+      .sep-addmine-btn.sep-pending {
+        background: #fbbf24;
+        border-color: #f59e0b;
+        color: #0f172a;
+      }
+      .sep-settled-btn {
+        border: 1px solid;
+        border-radius: 9px;
+        padding: 4px 8px;
+        font-size: 10.5px;
+        font-weight: 900;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .sep-settled-btn.sep-due {
+        background: #fff1f2;
+        border-color: #fecdd3;
+        color: #be123c;
+      }
+      .sep-settled-btn.sep-done {
+        background: #e2e8f0;
+        border-color: #cbd5e1;
+        color: #64748b;
+        text-decoration: line-through;
+      }
+
+      /* 📊 分類折疊分組卡片 */
       .sep-group-card {
         background: #ffffff;
         border: 1px solid #e2e8f0;
         border-radius: 18px;
         overflow: hidden;
-        box-shadow: 0 3px 12px rgba(15, 23, 42, 0.04);
+        box-shadow: 0 3px 12px rgba(15, 23, 42, 0.05);
       }
       .sep-group-head {
         width: 100%;
@@ -863,33 +1096,37 @@
         gap: 8px;
         text-align: left;
       }
+      .sep-group-left {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        min-width: 0;
+      }
       .sep-group-body {
-        padding: 8px;
+        padding: 8px 9px 10px;
         background: #f8fafc;
         display: flex;
         flex-direction: column;
-        gap: 7px;
+        gap: 8px;
       }
 
       /* 空狀態 */
       .sep-empty-box {
         background: #ffffff;
         border: 2px dashed #cbd5e1;
-        border-radius: 22px;
-        padding: 34px 18px;
+        border-radius: 20px;
+        padding: 32px 16px;
         text-align: center;
       }
 
       /* ====================================================================
-       * 正中央彈窗樣式（記帳快編 / 調整人數 / 設定預算）
+       * 正中央快編彈窗樣式（編輯花費 / 設定人數 / 設定總預算）
        * ==================================================================== */
       .sep-backdrop {
         position: fixed;
         inset: 0;
-        z-index: 730;
-        background: rgba(15, 23, 42, 0.68);
-        backdrop-filter: blur(5px);
-        -webkit-backdrop-filter: blur(5px);
+        z-index: 490;
+        background: rgba(15, 23, 42, 0.76);
         display: flex;
         align-items: center;
         justify-content: center;
@@ -897,9 +1134,9 @@
         overscroll-behavior: contain;
         touch-action: none;
       }
-      @keyframes sepPop {
-        from { opacity: 0; transform: scale(0.95) translateY(8px); }
-        to { opacity: 1; transform: scale(1) translateY(0); }
+      @keyframes sepFade {
+        from { opacity: 0; transform: scale(0.96); }
+        to { opacity: 1; transform: scale(1); }
       }
       .sep-modal {
         width: 100%;
@@ -911,12 +1148,12 @@
         box-shadow: 0 24px 58px rgba(15, 23, 42, 0.36);
         display: flex;
         flex-direction: column;
-        animation: sepPop 0.2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+        animation: sepFade 0.16s ease-out forwards;
       }
       .sep-modal-head {
-        padding: 13px 16px;
-        color: #ffffff;
         background: linear-gradient(135deg, #0f172a, #1e293b);
+        color: #ffffff;
+        padding: 13px 16px;
         display: flex;
         align-items: center;
         justify-content: space-between;
@@ -941,11 +1178,11 @@
         display: flex;
         align-items: center;
         justify-content: center;
-        flex-shrink: 0;
       }
       .sep-modal-close:hover { background: rgba(255, 255, 255, 0.32); }
+
       .sep-modal-body {
-        padding: 14px;
+        padding: 13px 14px;
         overflow-y: auto;
         -webkit-overflow-scrolling: touch;
         overscroll-behavior: contain;
@@ -973,10 +1210,10 @@
         background: #ffffff;
         border: 1px solid #e2e8f0;
         border-radius: 16px;
-        padding: 11px 12px;
+        padding: 12px;
         display: flex;
         flex-direction: column;
-        gap: 8px;
+        gap: 9px;
       }
       .sep-field label {
         display: block;
@@ -1001,10 +1238,11 @@
       }
       .sep-textarea {
         resize: vertical;
-        min-height: 54px;
+        min-height: 58px;
         line-height: 1.45;
       }
 
+      /* 8 大分類 4x2 快選網格 */
       .sep-cat-grid {
         display: grid;
         grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -1021,11 +1259,14 @@
         transition: all 0.14s ease;
       }
 
+      /* 幣別橫向快選列 */
       .sep-curr-row {
         display: flex;
+        align-items: center;
         gap: 5px;
         overflow-x: auto;
         padding-bottom: 2px;
+        touch-action: pan-x;
       }
       .sep-curr-pill {
         flex-shrink: 0;
@@ -1033,7 +1274,7 @@
         background: #f8fafc;
         color: #475569;
         border-radius: 9px;
-        padding: 4px 8px;
+        padding: 5px 9px;
         font-size: 11px;
         font-weight: 900;
         cursor: pointer;
@@ -1045,6 +1286,46 @@
         color: #ffffff;
       }
 
+      /* 步進器、快選膠囊與人數列 */
+      .sep-stepper {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+      }
+      .sep-step-btn {
+        width: 32px;
+        height: 32px;
+        border: 1.5px solid #cbd5e1;
+        background: #f8fafc;
+        color: #0f172a;
+        border-radius: 9px;
+        font-size: 16px;
+        font-weight: 900;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .sep-step-btn:hover { background: #e2e8f0; }
+
+      .sep-preset-row {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 5px;
+      }
+      .sep-preset-pill {
+        border: 1px solid #cbd5e1;
+        background: #f8fafc;
+        color: #334155;
+        border-radius: 999px;
+        padding: 4px 10px;
+        font-size: 11.5px;
+        font-weight: 900;
+        cursor: pointer;
+      }
+      .sep-preset-pill:hover { background: #ecfdf5; border-color: #6ee7b7; }
+
       .sep-pax-row {
         background: #ffffff;
         border: 1px solid #e2e8f0;
@@ -1055,63 +1336,44 @@
         justify-content: space-between;
         gap: 10px;
       }
-      .sep-stepper {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-      }
-      .sep-step-btn {
-        width: 32px;
-        height: 32px;
-        border: 1.5px solid #cbd5e1;
-        background: #f8fafc;
-        color: #0f172a;
-        border-radius: 9px;
-        font-size: 17px;
-        font-weight: 900;
-        cursor: pointer;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-      }
-      .sep-step-btn:hover { background: #e2e8f0; }
 
-      .sep-preset-row {
-        display: flex;
-        flex-wrap: wrap;
-        justify-content: center;
-        gap: 6px;
+      .sep-split-preview-box {
+        background: #eff6ff;
+        border: 1.5px solid #bfdbfe;
+        border-radius: 12px;
+        padding: 8px 10px;
+        text-align: center;
       }
-      .sep-preset-pill {
-        border: 1px solid #cbd5e1;
-        background: #ffffff;
-        color: #334155;
-        border-radius: 999px;
-        padding: 5px 11px;
-        font-size: 12px;
-        font-weight: 800;
+      .sep-split-addmine-card {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        background: #ecfdf5;
+        border: 1.5px solid #a7f3d0;
+        border-radius: 12px;
+        padding: 8px 10px;
         cursor: pointer;
       }
-      .sep-preset-pill:hover { background: #ecfdf5; border-color: #6ee7b7; color: #047857; }
 
       .sep-btn-save {
         border: none;
         background: linear-gradient(135deg, #10b981, #059669);
         color: #ffffff;
-        border-radius: 12px;
-        padding: 9px 18px;
-        font-size: 13px;
+        border-radius: 11px;
+        padding: 8px 16px;
+        font-size: 12.5px;
         font-weight: 900;
         cursor: pointer;
-        box-shadow: 0 4px 12px rgba(5, 150, 105, 0.26);
         white-space: nowrap;
+        box-shadow: 0 4px 12px rgba(5, 150, 105, 0.24);
       }
       .sep-btn-cancel {
         border: 1.5px solid #cbd5e1;
         background: #ffffff;
         color: #475569;
-        border-radius: 12px;
-        padding: 8px 14px;
+        border-radius: 11px;
+        padding: 8px 13px;
         font-size: 12px;
         font-weight: 800;
         cursor: pointer;
@@ -1121,13 +1383,14 @@
         border: none;
         background: #fff1f2;
         color: #e11d48;
-        border-radius: 12px;
+        border-radius: 11px;
         padding: 8px 12px;
         font-size: 12px;
         font-weight: 900;
         cursor: pointer;
         white-space: nowrap;
       }
+      .sep-btn-danger:hover { background: #ffe4e6; }
 
       /* 底部提示條 */
       .sep-toast {
@@ -1143,7 +1406,7 @@
         font-size: 12.5px;
         font-weight: 800;
         box-shadow: 0 12px 28px rgba(0, 0, 0, 0.3);
-        border: 1px solid rgba(255, 255, 255, 0.15);
+        border: 1px solid rgba(255, 255, 255, 0.16);
         opacity: 0;
         pointer-events: none;
         white-space: nowrap;
@@ -1165,7 +1428,7 @@
   }
 
   // ==========================================================================
-  // 4. 建立獨立浮層容器（Toast ＋ 正中央彈窗）
+  // 4. 建立獨立浮層容器與捲動鎖定管理
   // ==========================================================================
   function ensureOverlayDom() {
     if (document.getElementById('sep-overlay-root')) return;
@@ -1199,7 +1462,9 @@
   }
 
   function lockScroll() {
-    if (state.activeModal) return;
+    if (state.scrollLocked) return;
+    state.scrollLocked = true;
+    state.savedScrollY = window.scrollY || window.pageYOffset || 0;
     state.bodyPrevOverflow = document.body.style.overflow;
     state.htmlPrevOverflow = document.documentElement.style.overflow;
     document.body.style.overflow = 'hidden';
@@ -1207,6 +1472,9 @@
   }
 
   function unlockScroll() {
+    if (!state.scrollLocked) return;
+    if (state.activeModal) return;
+    state.scrollLocked = false;
     document.body.style.overflow = state.bodyPrevOverflow || '';
     document.documentElement.style.overflow = state.htmlPrevOverflow || '';
   }
@@ -1214,14 +1482,17 @@
   function closeModal() {
     if (!state.activeModal) return;
     state.activeModal = null;
-    state.editDraft = null;
     state.editOriginalId = null;
-    if (modalHostEl) modalHostEl.innerHTML = '';
+    state.editDraft = null;
+    if (modalHostEl) {
+      modalHostEl.innerHTML = '';
+      modalHostEl.removeAttribute('data-modal-type');
+    }
     unlockScroll();
   }
 
   // ==========================================================================
-  // 5. 定位原生【花費】區塊並掛載獨立舞台 #sep-inline-stage
+  // 5. 定位原生「花費」區塊並掛載獨立舞台 #sep-inline-stage
   // ==========================================================================
   function findNativeExpenseView() {
     const appEl = document.getElementById('app');
@@ -1230,10 +1501,13 @@
     for (const h2 of h2List) {
       if (h2.closest('#sep-inline-stage')) continue;
       const txt = h2.textContent || '';
-      if (txt.includes('預算與花費總覽') || txt.includes('花費總覽')) {
+      if (txt.includes('預算與花費') || txt.includes('花費總覽')) {
         let cur = h2.parentElement;
         while (cur && cur !== appEl) {
-          if (cur.classList && cur.classList.contains('space-y-4')) {
+          if (cur.parentElement && cur.parentElement.classList && cur.parentElement.classList.contains('max-w-5xl')) {
+            return cur;
+          }
+          if (cur.classList && (cur.classList.contains('space-y-4') || cur.classList.contains('space-y-5') || cur.classList.contains('space-y-6'))) {
             return cur;
           }
           cur = cur.parentElement;
@@ -1263,8 +1537,8 @@
     const prevCatLeft = document.getElementById('sep-cat-strip')?.scrollLeft || 0;
     state.lastStageHtml = html;
     stage.innerHTML = html;
-    const newCatEl = document.getElementById('sep-cat-strip');
-    if (newCatEl) newCatEl.scrollLeft = prevCatLeft;
+    const newCatStrip = document.getElementById('sep-cat-strip');
+    if (newCatStrip) newCatStrip.scrollLeft = prevCatLeft;
   }
 
   function cleanupInlineStage() {
@@ -1286,8 +1560,7 @@
     if (!exp) return '';
     const vm = state.vm;
     const meta = getCatMeta(exp.category);
-    const twd = calcExpTWD(exp);
-    const foreign = calcExpForeign(exp);
+    const sp = calcExpSplit(exp);
     const curr = exp.currency || 'TWD';
     const excluded = exp.isIncluded === false;
     const details = Array.isArray(exp.details) ? exp.details : [];
@@ -1309,14 +1582,49 @@
             <button type="button" class="sep-mini-btn" data-act="move-up" data-idx="${origIdx}" ${origIdx === 0 ? 'disabled' : ''} title="上移">⬆️</button>
             <button type="button" class="sep-mini-btn" data-act="move-down" data-idx="${origIdx}" ${origIdx >= totalLen - 1 ? 'disabled' : ''} title="下移">⬇️</button>
           ` : ''}
+          ${!sp.isSplit ? `<button type="button" class="sep-mini-btn" data-act="open-quick-split" data-id="${esc(exp.id)}" title="開啟整筆多人平分">✂️</button>` : ''}
           <button type="button" class="sep-mini-btn" data-act="open-edit" data-id="${esc(exp.id)}" title="編輯花費">✏️</button>
           <button type="button" class="sep-mini-btn sep-del" data-act="delete-exp" data-id="${esc(exp.id)}" title="刪除">✕</button>
         </div>
       `
       : '';
 
+    // 一般未開啟平分的單筆卡片
+    if (!sp.isSplit) {
+      return `
+        <div class="sep-card ${excluded ? 'sep-excluded' : ''}">
+          <div class="sep-card-row">
+            <div class="sep-card-left">
+              <div class="sep-cat-badge" style="background:${meta.color}16;border-color:${meta.color}38;">
+                ${meta.icon}
+              </div>
+              <div class="sep-card-info">
+                <div class="sep-card-name-row">
+                  <span class="sep-card-name">${esc(exp.name || '未命名花費')}</span>
+                  ${excluded ? '<span class="sep-excl-tag">不計總計</span>' : ''}
+                </div>
+                ${detailsHtml ? `<div class="sep-detail-pills">${detailsHtml}</div>` : ''}
+                ${exp.memo ? `<div class="sep-card-memo">📝 ${esc(exp.memo)}</div>` : ''}
+              </div>
+            </div>
+
+            <div class="sep-card-right">
+              <div class="sep-card-twd sep-tnum">${esc(fmtMoney(sp.grossTWD, 'TWD'))}</div>
+              ${curr !== 'TWD' ? `<div class="sep-card-foreign sep-tnum">${esc(fmtMoney(sp.grossForeign, curr))}</div>` : ''}
+              ${toolsHtml}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    // ✂️ 方案 A：整筆多人平分卡片（保留整筆原額 ＋ 平分每人金額 ＋ 一鍵加入我的支出）
+    const cardToneCls = excluded
+      ? 'sep-excluded'
+      : (sp.addedToMine ? 'sep-split-added' : 'sep-split-pending');
+
     return `
-      <div class="sep-card ${excluded ? 'sep-excluded' : ''}">
+      <div class="sep-card ${cardToneCls}">
         <div class="sep-card-row">
           <div class="sep-card-left">
             <div class="sep-cat-badge" style="background:${meta.color}16;border-color:${meta.color}38;">
@@ -1327,15 +1635,68 @@
                 <span class="sep-card-name">${esc(exp.name || '未命名花費')}</span>
                 ${excluded ? '<span class="sep-excl-tag">不計總計</span>' : ''}
               </div>
-              ${detailsHtml ? `<div class="sep-detail-pills">${detailsHtml}</div>` : ''}
+              <div class="sep-detail-pills">
+                <span class="sep-gross-badge sep-tnum">
+                  🧾 整筆 ${esc(fmtMoney(sp.grossForeign, curr))}${curr !== 'TWD' ? ` (≈${esc(fmtMoney(sp.grossTWD, 'TWD'))})` : ''}
+                </span>
+              </div>
               ${exp.memo ? `<div class="sep-card-memo">📝 ${esc(exp.memo)}</div>` : ''}
             </div>
           </div>
 
           <div class="sep-card-right">
-            <div class="sep-card-twd sep-tnum">${esc(fmtMoney(twd, 'TWD'))}</div>
-            ${curr !== 'TWD' ? `<div class="sep-card-foreign sep-tnum">${esc(fmtMoney(foreign, curr))}</div>` : ''}
+            ${sp.addedToMine ? `
+              <span class="sep-mine-badge sep-in">我的支出 (${sp.myShares}份)</span>
+              <div class="sep-card-twd sep-tnum" style="${excluded ? '' : 'color:#047857;'}">${esc(fmtMoney(sp.myTWD, 'TWD'))}</div>
+              ${curr !== 'TWD' ? `<div class="sep-card-foreign sep-tnum">${esc(fmtMoney(sp.myForeign, curr))}</div>` : ''}
+            ` : `
+              <span class="sep-mine-badge sep-out">尚未併入我</span>
+              <div class="sep-card-twd sep-tnum" style="color:#94a3b8;">${esc(fmtMoney(sp.myTWD, 'TWD'))}</div>
+              ${curr !== 'TWD' ? `<div class="sep-card-foreign sep-tnum">${esc(fmtMoney(sp.myForeign, curr))}</div>` : ''}
+            `}
             ${toolsHtml}
+          </div>
+        </div>
+
+        <!-- ✂️ 平分計算條：清楚呈現每人金額 -->
+        <div class="sep-split-box">
+          <div style="min-width:0;">
+            <div style="font-size:10px;font-weight:800;color:#64748b;">✂️ 平分計算（共 ${sp.splitBy} 人分攤 · 我占 ${sp.myShares} 份）</div>
+            <div class="sep-split-per sep-tnum">
+              每人 <span style="color:#1d4ed8;">${esc(fmtMoney(sp.perTWD, 'TWD'))}</span>
+              ${curr !== 'TWD' ? `<span style="font-size:11px;font-weight:800;color:#64748b;margin-left:3px;">(${esc(fmtMoney(sp.perForeign, curr))})</span>` : ''}
+            </div>
+          </div>
+          ${vm.isEditor ? `
+            <button type="button" class="sep-btn-ghost" style="height:26px;font-size:10.5px;padding:0 8px;" data-act="open-edit" data-id="${esc(exp.id)}">
+              ✏️ 調人數/份數
+            </button>
+          ` : ''}
+        </div>
+
+        <!-- 底部一鍵加入我的支出 ＋ 待收回註記 ＋ 複製平分明細 -->
+        <div class="sep-split-foot">
+          ${vm.isEditor ? `
+            <button type="button" class="sep-addmine-btn ${sp.addedToMine ? 'sep-added' : 'sep-pending'}" data-act="toggle-add-mine" data-id="${esc(exp.id)}">
+              ${sp.addedToMine
+                ? '✅ 已加入我的支出'
+                : `➕ 加入我的支出 (${esc(fmtMoney(sp.myTWD, 'TWD'))})`}
+            </button>
+          ` : `
+            <span class="sep-mine-badge ${sp.addedToMine ? 'sep-in' : 'sep-out'}">
+              ${sp.addedToMine ? '✅ 已計入個人支出' : '⏳ 尚未計入個人支出'}
+            </span>
+          `}
+
+          <div style="display:flex;align-items:center;gap:5px;margin-left:auto;">
+            ${(vm.isEditor && sp.othersTWD > 0) ? `
+              <button type="button" class="sep-settled-btn sep-tnum ${sp.settled ? 'sep-done' : 'sep-due'}" data-act="toggle-settled" data-id="${esc(exp.id)}" title="點此註記他人分攤款項是否已收齊">
+                ${sp.settled ? '✓ 已收齊' : `待收 ${esc(fmtMoney(sp.othersTWD, 'TWD'))}`}
+              </button>
+            ` : ''}
+            <button type="button" class="sep-mini-btn" style="width:auto;padding:0 7px;font-size:10.5px;font-weight:900;" data-act="copy-split" data-id="${esc(exp.id)}" title="複製這筆平分金額明細貼 LINE">
+              📋 平分
+            </button>
           </div>
         </div>
       </div>
@@ -1351,22 +1712,20 @@
     return `
       <div class="sep-list">
         ${groups.map(g => {
-          const subTWD = g.items
-            .filter(i => i.isIncluded !== false)
-            .reduce((s, i) => s + calcExpTWD(i), 0);
+          const subTWD = g.items.reduce((s, i) => s + calcExpSplit(i).effectiveTWD, 0);
           const collapsed = Boolean(state.collapsedGroups[g.name]);
           return `
             <div class="sep-group-card">
-              <button type="button" class="sep-group-head" data-act="toggle-group" data-cat="${esc(g.name)}"
-                      style="background:${g.color}14;border-bottom:${collapsed ? 'none' : `1px solid ${g.color}2b`};">
-                <div style="display:flex;align-items:center;gap:7px;">
+              <button type="button" class="sep-group-head" data-act="toggle-group" data-group="${esc(g.name)}"
+                      style="background:${g.color}12;border-bottom:${collapsed ? 'none' : `1px solid ${g.color}28`};">
+                <div class="sep-group-left">
                   <span style="font-size:16px;">${g.icon}</span>
                   <span style="font-size:14px;font-weight:900;color:#0f172a;">${esc(g.name)}</span>
                   <span style="font-size:10.5px;font-weight:900;background:#ffffff;border:1px solid #e2e8f0;color:#475569;padding:1px 7px;border-radius:999px;">${g.items.length}筆</span>
                 </div>
-                <div style="display:flex;align-items:center;gap:8px;">
+                <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
                   <span class="sep-tnum" style="font-size:14px;font-weight:900;color:#0f172a;">${esc(fmtMoney(subTWD, 'TWD'))}</span>
-                  <span style="font-size:10px;color:#64748b;">${collapsed ? '▼' : '▲'}</span>
+                  <span style="font-size:10.5px;color:#64748b;">${collapsed ? '▼' : '▲'}</span>
                 </div>
               </button>
               ${!collapsed ? `
@@ -1382,7 +1741,7 @@
   }
 
   // ==========================================================================
-  // 7. 渲染花費主舞台（新版 A：金融看板 ＋ 預算進度條 ＋ 橫滑雙行分類膠囊）
+  // 7. 渲染花費主舞台（零閃爍同步替換原生區塊）
   // ==========================================================================
   function renderExpenseStageNow(retryCount = 0) {
     const vm = state.vm;
@@ -1401,15 +1760,28 @@
     state.nativeViewEl = nativeViewEl;
     const stage = ensureInlineStage(nativeViewEl);
 
-    // 預覽與親友分享連結：一律強制呈現優化新版，絕不露出原始版面切換
     const effectiveProMode = vm.isEditor ? state.proMode : true;
 
+    // 僅編輯者手動切換暫看原始版面
     if (vm.isEditor && !effectiveProMode) {
       nativeViewEl.removeAttribute('data-sep-hidden');
       setStageHtml(stage, `
         <div class="sep-mode-banner">
-          <div class="sep-mode-banner-text">📋 目前暫時顯示原始花費頁面（預覽與分享連結一律呈現優化新版）</div>
-          <button type="button" class="sep-mode-banner-btn" data-act="mode-pro">✨ 返回新版花費</button>
+          <div class="sep-mode-banner-text">📋 目前暫時顯示原始花費版面（預覽與分享連結僅會呈現新版金融看板）</div>
+          <button type="button" class="sep-mode-banner-btn" data-act="mode-pro">✨ 返回新版花費看板</button>
+        </div>
+      `);
+      return;
+    }
+
+    // 若非編輯者且未公開花費，安全提示並隱藏原頁
+    const isPublic = Boolean(vm.tripData?.expenseSettings?.isPublic);
+    if (!vm.isEditor && !isPublic) {
+      nativeViewEl.setAttribute('data-sep-hidden', '1');
+      setStageHtml(stage, `
+        <div class="sep-empty-box">
+          <div style="font-size:36px;margin-bottom:8px;">🔒</div>
+          <div style="font-size:14.5px;font-weight:900;color:#334155;">此行程花費目前設定為僅限共編成員檢視</div>
         </div>
       `);
       return;
@@ -1418,11 +1790,10 @@
     try {
       const sum = computeSummary();
       const budgetTWD = getBudgetTWD();
-      const isPublic = Boolean(vm.tripData?.expenseSettings?.isPublic);
       const displayTWD = state.filterCat === 'ALL' ? sum.totalTWD : sum.filteredTWD;
       const scopeTitle = state.filterCat === 'ALL'
-        ? '預估總開銷'
-        : `${getCatMeta(state.filterCat).icon} ${state.filterCat}分類小計`;
+        ? (sum.hasAnySplit ? '💼 我的實際總支出' : '預估總開銷')
+        : `${getCatMeta(state.filterCat).icon} ${state.filterCat}${sum.hasAnySplit ? '我的小計' : '分類小計'}`;
 
       // 🎯 預算進度條（同時呈現 % 數 ＋ 剩餘/超支金額 ＋ 上限金額）
       let budgetHtml = '';
@@ -1431,34 +1802,51 @@
         const barW = Math.min(100, Math.max(0, pct));
         const diff = budgetTWD - sum.totalTWD;
         const isOver = diff < 0;
-        const fillGrad = isOver
-          ? 'linear-gradient(90deg,#fb7185,#f43f5e)'
-          : (pct >= 85 ? 'linear-gradient(90deg,#facc15,#fb923c)' : 'linear-gradient(90deg,#34d399,#2dd4bf)');
+        const fillBg = isOver
+          ? 'linear-gradient(90deg, #fb7185, #f43f5e)'
+          : (pct >= 85 ? 'linear-gradient(90deg, #facc15, #fb923c)' : 'linear-gradient(90deg, #34d399, #2dd4bf)');
         budgetHtml = `
-          <button type="button" class="sep-budget-btn ${vm.isEditor ? '' : 'sep-static'}" ${vm.isEditor ? 'data-act="open-budget"' : ''}>
+          <button type="button" class="sep-budget-btn" ${vm.isEditor ? 'data-act="open-budget"' : 'style="cursor:default;"'}>
             <div class="sep-budget-row sep-tnum">
               <span style="color:${isOver ? '#fecdd3' : '#a7f3d0'};">
                 🎯 預算 ${pct}% · ${isOver ? `超支 ${esc(fmtMoney(Math.abs(diff), 'TWD'))}` : `剩 ${esc(fmtMoney(diff, 'TWD'))}`}
               </span>
-              <span style="color:rgba(255,255,255,0.82);">上限 ${esc(fmtMoney(budgetTWD, 'TWD'))}${vm.isEditor ? ' ✏️' : ''}</span>
+              <span style="color:rgba(255,255,255,0.78);">上限 ${esc(fmtMoney(budgetTWD, 'TWD'))}${vm.isEditor ? ' ✏️' : ''}</span>
             </div>
             <div class="sep-budget-track">
-              <div class="sep-budget-fill" style="width:${barW}%;background:${fillGrad};"></div>
+              <div class="sep-budget-fill" style="width:${barW}%;background:${fillBg};"></div>
             </div>
           </button>
         `;
       } else if (vm.isEditor) {
         budgetHtml = `
-          <div class="sep-budget-set-row">
-            <button type="button" class="sep-budget-set-pill" data-act="open-budget">🎯 設定旅程總預算上限</button>
+          <div class="sep-budget-empty">
+            <button type="button" class="sep-dash-btn" style="font-size:10.5px;padding:3px 9px;" data-act="open-budget">🎯 設定總預算上限</button>
           </div>
         `;
       }
 
-      // 多色分類佔比總條
+      // ✂️ 只要有啟用平分的帳目，儀表板自動多出「整筆原額 vs 待收回」雙欄核對條
+      const reconcileHtml = sum.hasAnySplit
+        ? `
+          <div class="sep-reconcile-grid sep-tnum">
+            <div class="sep-reconcile-cell">
+              <div class="sep-reconcile-lbl">🧾 全部整筆原額</div>
+              <div class="sep-reconcile-val">${esc(fmtMoney(sum.grossTotalTWD, 'TWD'))}</div>
+            </div>
+            <div class="sep-reconcile-cell ${sum.pendingCollectTWD > 0 ? 'sep-due' : 'sep-clear'}">
+              <div class="sep-reconcile-lbl" style="color:${sum.pendingCollectTWD > 0 ? '#fecdd3' : '#a7f3d0'};">💰 待向他人收回</div>
+              <div class="sep-reconcile-val" style="color:${sum.pendingCollectTWD > 0 ? '#fef08a' : '#a7f3d0'};">
+                ${sum.pendingCollectTWD > 0 ? esc(fmtMoney(sum.pendingCollectTWD, 'TWD')) : '已全數收齊 ✨'}
+              </div>
+            </div>
+          </div>
+        `
+        : '';
+
       const stackSegments = sum.byCat
         .filter(c => c.amount > 0)
-        .map(c => `<div style="width:${c.pct}%;background:${c.color};" title="${esc(c.name)} ${c.pct}% (${esc(fmtMoney(c.amount, 'TWD'))})"></div>`)
+        .map(c => `<div style="width:${c.pct}%;background:${c.color};" title="${esc(c.name)} ${c.pct}%"></div>`)
         .join('');
 
       // 🏷️ 新版 A：橫滑雙行分類膠囊（同時顯示 % 數與台幣金額）
@@ -1487,7 +1875,15 @@
         `
         : '';
 
-      // 頂部視圖切換與按鈕
+      const pendingAddBannerHtml = (vm.isEditor && sum.pendingAddCount > 0)
+        ? `
+          <div class="sep-pending-banner">
+            <span>💡 有 ${sum.pendingAddCount} 筆已平分的公帳尚未「加入我的支出」</span>
+          </div>
+        `
+        : '';
+
+      // 頂部視圖切換與操作鈕
       const viewToggleHtml = sum.all.length > 0
         ? `
           <div class="sep-seg-toggle">
@@ -1500,13 +1896,11 @@
       const topActionsHtml = vm.isEditor
         ? `
           <div class="sep-top-actions">
-            <button type="button" class="sep-btn-ghost ${isPublic ? 'sep-pub' : ''}" data-act="toggle-public" title="切換分享連結的訪客是否可見花費">
+            <button type="button" class="sep-btn-ghost ${isPublic ? 'sep-pub' : ''}" data-act="toggle-public" title="切換訪客是否可查看花費">
               ${isPublic ? '👀 公開' : '🔒 共編'}
             </button>
             <button type="button" class="sep-btn-ghost ${state.settingsOpen ? 'sep-on' : ''}" data-act="toggle-settings" title="版面選項">⚙️</button>
-            <button type="button" class="sep-btn-add" data-act="open-add">
-              <span>＋</span><span class="sep-desktop-only">記一筆</span><span class="sep-mobile-only">記帳</span>
-            </button>
+            <button type="button" class="sep-btn-add" data-act="open-add">＋ 記一筆</button>
           </div>
         `
         : '';
@@ -1514,31 +1908,26 @@
       const settingsPanelHtml = (vm.isEditor && state.settingsOpen)
         ? `
           <div class="sep-settings-panel">
-            <span style="font-size:11.5px;font-weight:700;color:#64748b;">預覽與親友分享連結一律呈現優化金融看板</span>
+            <span style="font-size:11.5px;font-weight:700;color:#64748b;">預覽與分享連結一律呈現新版金融看板</span>
             <button type="button" class="sep-raw-link" data-act="mode-raw">暫時檢視原始版面</button>
           </div>
         `
         : '';
 
-      // 明細內容區
       let contentHtml = '';
       if (sum.all.length === 0) {
         contentHtml = `
           <div class="sep-empty-box">
-            <div style="font-size:40px;margin-bottom:8px;">💸</div>
-            <div style="font-size:15px;font-weight:900;color:#1e293b;margin-bottom:4px;">尚未記錄任何旅遊花費</div>
-            <div style="font-size:12px;font-weight:700;color:#64748b;margin-bottom:14px;">支援多幣別即時匯率、多人數自動乘法與【購物】清單一鍵轉入</div>
-            ${vm.isEditor ? `<button type="button" class="sep-btn-add" data-act="open-add" style="height:38px;padding:0 18px;font-size:13px;">＋ 記錄第一筆花費</button>` : ''}
+            <div style="font-size:38px;margin-bottom:8px;">💸</div>
+            <div style="font-size:15px;font-weight:900;color:#1e293b;margin-bottom:4px;">尚未新增任何花費紀錄</div>
+            <div style="font-size:12px;font-weight:700;color:#64748b;margin-bottom:14px;">支援多幣別即時換算、多人平分公帳與一鍵加入個人支出！</div>
+            ${vm.isEditor ? `<button type="button" class="sep-btn-add" style="height:36px;padding:0 16px;font-size:13px;" data-act="open-add">＋ 記下第一筆花費</button>` : ''}
           </div>
         `;
       } else if (state.viewMode === 'group') {
         contentHtml = renderGroupedList(sum);
       } else {
-        contentHtml = `
-          <div class="sep-list">
-            ${sum.filtered.map(item => renderExpenseCard(item, sum.all.indexOf(item), sum.all.length)).join('')}
-          </div>
-        `;
+        contentHtml = `<div class="sep-list">${sum.filtered.map(item => renderExpenseCard(item, sum.all.indexOf(item), sum.all.length)).join('')}</div>`;
       }
 
       setStageHtml(stage, `
@@ -1549,16 +1938,14 @@
           </div>
           ${topActionsHtml}
         </div>
-
         ${settingsPanelHtml}
 
-        <!-- 深邃金融級緊湊總覽儀表板 -->
         <div class="sep-dash">
           <div class="sep-dash-top">
             <div class="sep-dash-left">
               <div class="sep-dash-scope">
                 <span>${esc(scopeTitle)}</span>
-                ${sum.headcount > 0 ? `<span class="sep-dash-per sep-tnum">· 人均 ${esc(fmtMoney(sum.perPersonTWD, 'TWD'))}</span>` : ''}
+                ${(!sum.hasAnySplit && sum.headcount > 0) ? `<span class="sep-dash-per sep-tnum">· 人均 ${esc(fmtMoney(sum.perPersonTWD, 'TWD'))}</span>` : ''}
               </div>
               <div class="sep-dash-twd sep-tnum">${esc(fmtMoney(displayTWD, 'TWD'))}</div>
             </div>
@@ -1577,6 +1964,7 @@
           </div>
 
           ${budgetHtml}
+          ${reconcileHtml}
 
           ${sum.all.length > 0 ? `
             <div class="sep-stack-track">
@@ -1586,6 +1974,7 @@
         </div>
 
         ${catStripHtml}
+        ${pendingAddBannerHtml}
         ${contentHtml}
       `);
       nativeViewEl.setAttribute('data-sep-hidden', '1');
@@ -1610,7 +1999,7 @@
   }
 
   // ==========================================================================
-  // 8. 正中央彈窗：👥 人數設定 / 🎯 總預算設定 / ✏️ 記帳快編視窗
+  // 8. 正中央彈窗：👥 設定人數 / 🎯 設定預算 / ✏️ 記一筆＆整筆平分快編
   // ==========================================================================
   function openPaxModal() {
     if (!state.vm?.isEditor) return;
@@ -1628,10 +2017,11 @@
     renderModal();
   }
 
-  function openEditModal(expOrNull) {
+  function openEditModal(expOrNull, forceEnableSplit = false) {
     if (!state.vm?.isEditor) return;
     const defaultCurr = detectCurrencyByDest(state.vm.tripData?.destination);
     const defaultRate = Number(getRatesMap()[defaultCurr]) || 1;
+    const defaultSplitBy = Math.max(2, getHeadcount() || 2);
 
     if (expOrNull) {
       state.editOriginalId = expOrNull.id;
@@ -1642,6 +2032,12 @@
             price: d.price !== undefined && d.price !== null ? d.price : ''
           }))
         : [{ id: genId('dt_'), type: 'single', price: '' }];
+      const origSp = expOrNull.split || {};
+      const spEnabled = Boolean(forceEnableSplit || origSp.enabled);
+      const spBy = Math.max(2, parseInt(origSp.splitBy, 10) || defaultSplitBy);
+      const spMy = origSp.myShares !== undefined && origSp.myShares !== null
+        ? Math.min(spBy, Math.max(0, Number(origSp.myShares) || 0))
+        : 1;
       state.editDraft = {
         category: expOrNull.category || '其他',
         name: expOrNull.name || '',
@@ -1651,7 +2047,14 @@
           ? Number(expOrNull.exchangeRate)
           : defaultRate,
         memo: expOrNull.memo || '',
-        details
+        details,
+        split: {
+          enabled: spEnabled,
+          splitBy: spBy,
+          myShares: spMy,
+          addedToMine: origSp.addedToMine !== false,
+          settled: Boolean(origSp.settled)
+        }
       };
     } else {
       state.editOriginalId = null;
@@ -1663,7 +2066,14 @@
         currency: defaultCurr,
         exchangeRate: defaultRate,
         memo: '',
-        details: [{ id: genId('dt_'), type: getHeadcount() > 0 ? 'adult' : 'single', price: '' }]
+        details: [{ id: genId('dt_'), type: forceEnableSplit ? 'single' : (getHeadcount() > 0 ? 'adult' : 'single'), price: '' }],
+        split: {
+          enabled: Boolean(forceEnableSplit),
+          splitBy: defaultSplitBy,
+          myShares: 1,
+          addedToMine: true,
+          settled: false
+        }
       };
     }
 
@@ -1679,10 +2089,16 @@
     const rateEl = document.getElementById('sep-f-rate');
     const incEl = document.getElementById('sep-f-inc');
     const memoEl = document.getElementById('sep-f-memo');
+    const splitOnEl = document.getElementById('sep-f-split-on');
+    const addMineEl = document.getElementById('sep-f-add-mine');
     if (nameEl) d.name = nameEl.value;
     if (rateEl) d.exchangeRate = Number(rateEl.value) || 1;
     if (incEl) d.isIncluded = incEl.checked;
     if (memoEl) d.memo = memoEl.value;
+    if (d.split) {
+      if (splitOnEl) d.split.enabled = splitOnEl.checked;
+      if (addMineEl) d.split.addedToMine = addMineEl.checked;
+    }
 
     document.querySelectorAll('[data-row-type]').forEach(el => {
       const i = Number(el.getAttribute('data-row-type'));
@@ -1700,33 +2116,35 @@
       return;
     }
 
+    const prevModalBody = modalHostEl.querySelector('.sep-modal-body');
+    const prevModalScrollTop = prevModalBody ? prevModalBody.scrollTop : 0;
+    const prevModalType = modalHostEl.getAttribute('data-modal-type') || '';
+    const keepScroll = prevModalType === state.activeModal;
+    modalHostEl.setAttribute('data-modal-type', state.activeModal);
+
     if (state.activeModal === 'pax') {
-      const p = getPax();
+      const pax = getPaxObj();
       modalHostEl.innerHTML = `
         <div class="sep-backdrop" data-act="close-backdrop">
-          <div class="sep-modal" style="max-width:380px;">
+          <div class="sep-modal" style="max-width:390px;">
             <div class="sep-modal-head">
-              <h3 class="sep-modal-title">👥 設定家庭旅遊人數</h3>
+              <h3 class="sep-modal-title">👥 設定家庭計算人數</h3>
               <button type="button" class="sep-modal-close" data-act="close-modal">✕</button>
             </div>
             <div class="sep-modal-body">
-              <div style="font-size:11.5px;font-weight:700;color:#64748b;">人數將作為多對象花費自動乘法與人均分攤的計算基礎：</div>
-              ${PAX_TYPES.slice(0, 5).map(item => `
+              ${PAX_TYPES.slice(0, 5).map(pt => `
                 <div class="sep-pax-row">
-                  <div>
-                    <div style="font-size:13.5px;font-weight:900;color:${item.color};">${item.label}</div>
-                    <div style="font-size:10.5px;font-weight:700;color:#94a3b8;">${item.short}</div>
-                  </div>
+                  <span style="font-size:13px;font-weight:900;color:${pt.color};">${esc(pt.fullLabel)}</span>
                   <div class="sep-stepper">
-                    <button type="button" class="sep-step-btn" data-act="step-pax" data-key="${item.key}" data-delta="-1">−</button>
-                    <span class="sep-tnum" style="min-width:28px;text-align:center;font-size:16px;font-weight:900;color:#0f172a;">${p[item.key]}</span>
-                    <button type="button" class="sep-step-btn" data-act="step-pax" data-key="${item.key}" data-delta="1">＋</button>
+                    <button type="button" class="sep-step-btn" data-act="step-pax" data-key="${pt.key}" data-delta="-1">−</button>
+                    <span class="sep-tnum" style="min-width:26px;text-align:center;font-size:15.5px;font-weight:900;color:#0f172a;">${pax[pt.key]}</span>
+                    <button type="button" class="sep-step-btn" data-act="step-pax" data-key="${pt.key}" data-delta="1">＋</button>
                   </div>
                 </div>
               `).join('')}
             </div>
             <div class="sep-modal-foot" style="justify-content:flex-end;">
-              <button type="button" class="sep-btn-save" data-act="close-modal">✅ 完成並重算</button>
+              <button type="button" class="sep-btn-save" style="width:100%;" data-act="close-modal">✅ 完成並重算花費</button>
             </div>
           </div>
         </div>
@@ -1736,24 +2154,26 @@
 
     if (state.activeModal === 'budget') {
       const curBudget = getBudgetTWD();
-      const presets = [50000, 100000, 150000, 200000, 300000];
+      const presets = [30000, 50000, 100000, 150000, 200000, 300000];
       modalHostEl.innerHTML = `
         <div class="sep-backdrop" data-act="close-backdrop">
-          <div class="sep-modal" style="max-width:380px;">
+          <div class="sep-modal" style="max-width:390px;">
             <div class="sep-modal-head" style="background:linear-gradient(135deg,#047857,#0f766e);">
-              <h3 class="sep-modal-title">🎯 設定旅程總預算上限 (TWD)</h3>
+              <h3 class="sep-modal-title">🎯 設定旅程總預算 (TWD)</h3>
               <button type="button" class="sep-modal-close" data-act="close-modal">✕</button>
             </div>
             <div class="sep-modal-body">
               <div class="sep-form-card">
                 <div class="sep-field">
-                  <label>輸入台幣總預算（設為 0 或留空即取消上限）</label>
-                  <input id="sep-f-budget" type="number" min="0" step="5000" class="sep-input sep-tnum" style="text-align:center;font-size:18px;"
-                         value="${curBudget || ''}" placeholder="例：150000" />
+                  <label>台幣總預算上限（輸入 0 或留空代表不設限）</label>
+                  <input id="sep-f-budget" type="number" step="5000" min="0" class="sep-input sep-tnum" style="text-align:center;font-size:18px;"
+                         value="${curBudget || ''}" placeholder="例如：150000" />
                 </div>
                 <div class="sep-preset-row">
-                  ${presets.map(v => `<button type="button" class="sep-preset-pill" data-act="pick-budget" data-val="${v}">${v / 10000}萬</button>`).join('')}
-                  <button type="button" class="sep-preset-pill" data-act="pick-budget" data-val="0" style="background:#f1f5f9;">清除上限</button>
+                  ${presets.map(v => `
+                    <button type="button" class="sep-preset-pill" data-act="pick-budget" data-val="${v}">${v / 10000}萬</button>
+                  `).join('')}
+                  <button type="button" class="sep-preset-pill" style="background:#f1f5f9;color:#64748b;" data-act="pick-budget" data-val="0">清除</button>
                 </div>
               </div>
             </div>
@@ -1764,14 +2184,21 @@
           </div>
         </div>
       `;
+      setTimeout(() => {
+        const inp = document.getElementById('sep-f-budget');
+        if (inp) { try { inp.focus(); inp.select(); } catch (e) {} }
+      }, 30);
       return;
     }
 
     if (state.activeModal === 'edit' && state.editDraft) {
       const d = state.editDraft;
       const currencies = getCurrencyList();
-      const previewTWD = calcExpTWD(d);
-      const previewForeign = calcExpForeign(d);
+      const sp = calcExpSplit(d);
+      const previewTWD = sp.grossTWD;
+      const previewForeign = sp.grossForeign;
+      const splitObj = d.split || { enabled: false, splitBy: 2, myShares: 1, addedToMine: true, settled: false };
+      const splitPresets = [2, 3, 4, 5, 6, 8, 10];
 
       modalHostEl.innerHTML = `
         <div class="sep-backdrop" data-act="close-backdrop">
@@ -1830,7 +2257,7 @@
               <!-- 費用明細與適用對象 -->
               <div class="sep-form-card">
                 <div style="display:flex;align-items:center;justify-content:space-between;">
-                  <span style="font-size:11.5px;font-weight:900;color:#334155;">💰 費用明細與適用對象</span>
+                  <span style="font-size:11.5px;font-weight:900;color:#334155;">💰 ${splitObj.enabled ? '整筆原始金額明細' : '費用明細與適用對象'}</span>
                   <button type="button" class="sep-btn-ghost sep-pub" style="height:26px;font-size:11px;" data-act="draft-add-row">＋ 新增對象</button>
                 </div>
 
@@ -1841,7 +2268,7 @@
                         ${PAX_TYPES.map(pt => `<option value="${pt.key}" ${row.type === pt.key ? 'selected' : ''}>${pt.label}</option>`).join('')}
                       </select>
                       <input type="number" step="any" data-row-price="${rIdx}" class="sep-input sep-tnum" style="flex:1;padding:6px 8px;font-size:13px;"
-                             value="${esc(row.price)}" placeholder="單價 (${esc(d.currency)})" />
+                             value="${esc(row.price)}" placeholder="${splitObj.enabled ? `整筆總額 (${esc(d.currency)})` : `單價 (${esc(d.currency)})`}" />
                       <span class="sep-tnum" style="font-size:11px;font-weight:900;color:#64748b;min-width:26px;text-align:center;">×${getMult(row.type)}</span>
                       ${d.details.length > 1 ? `<button type="button" class="sep-mini-btn sep-del" data-act="draft-del-row" data-ridx="${rIdx}">✕</button>` : ''}
                     </div>
@@ -1854,10 +2281,72 @@
                     <span>計入總計</span>
                   </label>
                   <div style="text-align:right;">
-                    <div id="sep-draft-twd" class="sep-tnum" style="font-size:15px;font-weight:900;color:#047857;">約 ${esc(fmtMoney(previewTWD, 'TWD'))}</div>
+                    <div id="sep-draft-twd" class="sep-tnum" style="font-size:15px;font-weight:900;color:#047857;">${splitObj.enabled ? '整筆 ' : '約 '}${esc(fmtMoney(previewTWD, 'TWD'))}</div>
                     ${d.currency !== 'TWD' ? `<div id="sep-draft-for" class="sep-tnum" style="font-size:10.5px;font-weight:800;color:#64748b;">外幣 ${esc(fmtMoney(previewForeign, d.currency))}</div>` : ''}
                   </div>
                 </div>
+              </div>
+
+              <!-- ✂️ 方案 A：整筆多人平分 ＆ 加入我的支出設定 -->
+              <div class="sep-form-card" style="${splitObj.enabled ? 'border:1.5px solid #34d399;' : ''}">
+                <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;margin:0;">
+                  <span style="font-size:12.5px;font-weight:900;color:#0f172a;">✂️ 這筆需要多人平分（保留整筆原額）</span>
+                  <input id="sep-f-split-on" type="checkbox" ${splitObj.enabled ? 'checked' : ''} style="width:16px;height:16px;accent-color:#059669;" />
+                </label>
+
+                ${splitObj.enabled ? `
+                  <div style="padding-top:8px;border-top:1px solid #f1f5f9;display:flex;flex-direction:column;gap:9px;">
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                      <span style="font-size:11.5px;font-weight:800;color:#475569;">總共幾人 / 幾份平分？</span>
+                      <div class="sep-stepper">
+                        <button type="button" class="sep-step-btn" style="width:28px;height:28px;font-size:15px;" data-act="step-split-by" data-delta="-1">−</button>
+                        <span class="sep-tnum" style="min-width:28px;text-align:center;font-size:15px;font-weight:900;color:#0f172a;">${splitObj.splitBy}</span>
+                        <button type="button" class="sep-step-btn" style="width:28px;height:28px;font-size:15px;" data-act="step-split-by" data-delta="1">＋</button>
+                      </div>
+                    </div>
+
+                    <div class="sep-preset-row" style="justify-content:flex-start;">
+                      ${splitPresets.map(num => `
+                        <button type="button" class="sep-preset-pill" style="padding:3px 9px;font-size:11px;${splitObj.splitBy === num ? 'background:#0f172a;border-color:#0f172a;color:#ffffff;' : ''}"
+                                data-act="pick-split-by" data-val="${num}">${num}人</button>
+                      `).join('')}
+                    </div>
+
+                    <div id="sep-split-live" class="sep-split-preview-box">
+                      <div style="font-size:10.5px;font-weight:800;color:#1d4ed8;">平分後「每人金額」</div>
+                      <div class="sep-tnum" style="font-size:18px;font-weight:900;color:#1e3a8a;margin-top:2px;">
+                        ${esc(fmtMoney(sp.perTWD, 'TWD'))}
+                        ${d.currency !== 'TWD' ? `<span style="font-size:12px;font-weight:800;color:#2563eb;margin-left:4px;">(${esc(fmtMoney(sp.perForeign, d.currency))})</span>` : ''}
+                      </div>
+                    </div>
+
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:4px;border-top:1px dashed #e2e8f0;">
+                      <div>
+                        <div style="font-size:11.5px;font-weight:800;color:#334155;">我自己（或我們家）占幾份？</div>
+                        <div style="font-size:10px;font-weight:700;color:#94a3b8;">個人 1 份 / 幫家人共出 2 份 / 純代墊 0 份</div>
+                      </div>
+                      <div class="sep-stepper">
+                        <button type="button" class="sep-step-btn" style="width:28px;height:28px;font-size:15px;" data-act="step-my-shares" data-delta="-1">−</button>
+                        <span class="sep-tnum" style="min-width:28px;text-align:center;font-size:15px;font-weight:900;color:#047857;">${splitObj.myShares}</span>
+                        <button type="button" class="sep-step-btn" style="width:28px;height:28px;font-size:15px;" data-act="step-my-shares" data-delta="1">＋</button>
+                      </div>
+                    </div>
+
+                    <label class="sep-split-addmine-card">
+                      <div>
+                        <div style="font-size:12px;font-weight:900;color:#065f46;">➕ 加入「我的實際總支出」</div>
+                        <div id="sep-split-mine-txt" class="sep-tnum" style="font-size:10.5px;font-weight:800;color:#047857;margin-top:1px;">
+                          將計入 ${esc(fmtMoney(sp.myTWD, 'TWD'))}（他人分攤 ${esc(fmtMoney(sp.othersTWD, 'TWD'))}）
+                        </div>
+                      </div>
+                      <input id="sep-f-add-mine" type="checkbox" ${splitObj.addedToMine ? 'checked' : ''} style="width:16px;height:16px;accent-color:#059669;flex-shrink:0;" />
+                    </label>
+                  </div>
+                ` : `
+                  <div style="font-size:11px;font-weight:700;color:#94a3b8;">
+                    勾選後可除以人數算出每人金額，並只把「您的份額」加入個人總支出（同時保留整筆原始金額方便對帳）。
+                  </div>
+                `}
               </div>
 
               <!-- 備註 -->
@@ -1881,6 +2370,11 @@
           </div>
         </div>
       `;
+
+      if (keepScroll) {
+        const nextModalBody = modalHostEl.querySelector('.sep-modal-body');
+        if (nextModalBody) nextModalBody.scrollTop = prevModalScrollTop;
+      }
     }
   }
 
@@ -1908,9 +2402,24 @@
       details: cleanDetails.length > 0 ? cleanDetails : [{ id: genId('dt_'), type: 'single', price: '' }]
     };
 
+    if (d.split && d.split.enabled) {
+      const splitBy = Math.max(2, parseInt(d.split.splitBy, 10) || 2);
+      const myShares = Math.min(splitBy, Math.max(0, Number(d.split.myShares ?? 1)));
+      payload.split = {
+        enabled: true,
+        splitBy,
+        myShares,
+        addedToMine: Boolean(d.split.addedToMine),
+        settled: Boolean(d.split.settled)
+      };
+    }
+
     if (state.editOriginalId) {
       const target = vm.tripData.expenses.find(e => e && e.id === state.editOriginalId);
-      if (target) Object.assign(target, payload);
+      if (target) {
+        Object.assign(target, payload);
+        if (!payload.split && target.split) delete target.split;
+      }
       showToast('✅ 已更新花費紀錄');
     } else {
       vm.tripData.expenses.unshift({ id: genId('exp_'), ...payload });
@@ -1919,6 +2428,26 @@
 
     closeModal();
     scheduleRender(true);
+  }
+
+  function confirmDeleteExpenseById(id, closeAfter = false) {
+    const vm = state.vm;
+    if (!vm?.isEditor || !Array.isArray(vm.tripData?.expenses)) return;
+    const idx = vm.tripData.expenses.findIndex(e => e && e.id === id);
+    if (idx === -1) return;
+    const name = vm.tripData.expenses[idx]?.name || '此筆花費';
+    const doDel = () => {
+      const curIdx = vm.tripData.expenses.findIndex(e => e && e.id === id);
+      if (curIdx !== -1) vm.tripData.expenses.splice(curIdx, 1);
+      if (closeAfter) closeModal();
+      scheduleRender(true);
+      showToast('🗑️ 已刪除此筆花費');
+    };
+    if (typeof vm.customConfirm === 'function') {
+      vm.customConfirm(`確定要刪除「${name}」嗎？`, doDel);
+    } else {
+      doDel();
+    }
   }
 
   // ==========================================================================
@@ -1930,15 +2459,33 @@
     if (!t) return;
     if (t.id === 'sep-f-rate' || t.hasAttribute('data-row-price') || t.hasAttribute('data-row-type')) {
       syncDraftFromDom();
+      const sp = calcExpSplit(state.editDraft);
+      const curr = state.editDraft.currency || 'TWD';
       const twdEl = document.getElementById('sep-draft-twd');
       const forEl = document.getElementById('sep-draft-for');
-      if (twdEl) twdEl.textContent = `約 ${fmtMoney(calcExpTWD(state.editDraft), 'TWD')}`;
-      if (forEl) forEl.textContent = `外幣 ${fmtMoney(calcExpForeign(state.editDraft), state.editDraft.currency)}`;
+      const liveBox = document.getElementById('sep-split-live');
+      const mineTxt = document.getElementById('sep-split-mine-txt');
+      if (twdEl) twdEl.textContent = `${sp.isSplit ? '整筆 ' : '約 '}${fmtMoney(sp.grossTWD, 'TWD')}`;
+      if (forEl) forEl.textContent = `外幣 ${fmtMoney(sp.grossForeign, curr)}`;
+      if (liveBox && sp.isSplit) {
+        liveBox.innerHTML = `
+          <div style="font-size:10.5px;font-weight:800;color:#1d4ed8;">平分後「每人金額」</div>
+          <div class="sep-tnum" style="font-size:18px;font-weight:900;color:#1e3a8a;margin-top:2px;">
+            ${esc(fmtMoney(sp.perTWD, 'TWD'))}
+            ${curr !== 'TWD' ? `<span style="font-size:12px;font-weight:800;color:#2563eb;margin-left:4px;">(${esc(fmtMoney(sp.perForeign, curr))})</span>` : ''}
+          </div>
+        `;
+      }
+      if (mineTxt && sp.isSplit) {
+        mineTxt.textContent = `將計入 ${fmtMoney(sp.myTWD, 'TWD')}（他人分攤 ${fmtMoney(sp.othersTWD, 'TWD')}）`;
+      }
     }
   }
 
   function handleModalChange(e) {
-    if (state.activeModal === 'edit' && e.target && e.target.hasAttribute('data-row-type')) {
+    const t = e.target;
+    if (state.activeModal !== 'edit' || !t) return;
+    if (t.hasAttribute('data-row-type') || t.id === 'sep-f-split-on' || t.id === 'sep-f-add-mine') {
       syncDraftFromDom();
       renderModal();
     }
@@ -1947,14 +2494,16 @@
   function handleModalKeydown(e) {
     if (e.key === 'Enter' && !e.isComposing) {
       if (e.target && e.target.tagName === 'TEXTAREA') return;
-      if (state.activeModal === 'budget') {
+      if (state.activeModal === 'budget' && e.target?.id === 'sep-f-budget') {
         e.preventDefault();
-        const val = Math.max(0, Number(document.getElementById('sep-f-budget')?.value) || 0);
-        const settings = ensureExpenseSettings();
-        settings.budgetTWD = val;
+        const cfg = ensureExpenseSettings();
+        cfg.budgetTWD = Math.max(0, Number(e.target.value) || 0);
         closeModal();
         scheduleRender(true);
-        showToast(val > 0 ? `🎯 已設定預算上限 ${fmtMoney(val, 'TWD')}` : '🎯 已清除預算上限');
+        showToast(cfg.budgetTWD > 0 ? `🎯 已設定總預算 ${fmtMoney(cfg.budgetTWD, 'TWD')}` : '🎯 已清除總預算上限');
+      } else if (state.activeModal === 'edit') {
+        e.preventDefault();
+        saveEditModal();
       }
     }
   }
@@ -1992,88 +2541,88 @@
       state.viewMode = el.getAttribute('data-mode') || 'list';
       renderExpenseStageNow(0);
     } else if (act === 'filter-cat') {
-      state.filterCat = el.getAttribute('data-cat') || 'ALL';
+      const cat = el.getAttribute('data-cat') || 'ALL';
+      state.filterCat = (state.filterCat === cat && cat !== 'ALL') ? 'ALL' : cat;
       renderExpenseStageNow(0);
     } else if (act === 'toggle-group') {
-      const cat = el.getAttribute('data-cat');
-      if (cat) {
-        state.collapsedGroups[cat] = !state.collapsedGroups[cat];
+      const g = el.getAttribute('data-group');
+      if (g) {
+        state.collapsedGroups[g] = !state.collapsedGroups[g];
         renderExpenseStageNow(0);
       }
     } else if (act === 'toggle-public' && vm.isEditor) {
-      const settings = ensureExpenseSettings();
-      settings.isPublic = !settings.isPublic;
+      const cfg = ensureExpenseSettings();
+      cfg.isPublic = !cfg.isPublic;
       scheduleRender(true);
-      showToast(settings.isPublic ? '👀 已切換為「訪客可見」' : '🔒 已切換為「僅共編可見」');
+      showToast(cfg.isPublic ? '👀 已切換為「訪客可見」' : '🔒 已切換為「僅共編可見」');
     } else if (act === 'open-pax') {
       openPaxModal();
     } else if (act === 'step-pax' && vm.isEditor) {
+      const cfg = ensureExpenseSettings();
       const key = el.getAttribute('data-key');
       const delta = Number(el.getAttribute('data-delta')) || 0;
-      const settings = ensureExpenseSettings();
-      settings.pax[key] = Math.max(0, (Number(settings.pax[key]) || 0) + delta);
-      renderModal();
-      scheduleRender(true);
+      if (key && key in cfg.pax) {
+        cfg.pax[key] = Math.max(0, (Number(cfg.pax[key]) || 0) + delta);
+        renderModal();
+        scheduleRender(true);
+      }
     } else if (act === 'open-budget') {
       openBudgetModal();
     } else if (act === 'pick-budget') {
       const inp = document.getElementById('sep-f-budget');
       if (inp) inp.value = el.getAttribute('data-val') || '0';
     } else if (act === 'save-budget' && vm.isEditor) {
-      const val = Math.max(0, Number(document.getElementById('sep-f-budget')?.value) || 0);
-      const settings = ensureExpenseSettings();
-      settings.budgetTWD = val;
+      const cfg = ensureExpenseSettings();
+      const val = Number(document.getElementById('sep-f-budget')?.value) || 0;
+      cfg.budgetTWD = Math.max(0, val);
       closeModal();
       scheduleRender(true);
-      showToast(val > 0 ? `🎯 已設定預算上限 ${fmtMoney(val, 'TWD')}` : '🎯 已清除預算上限');
+      showToast(cfg.budgetTWD > 0 ? `🎯 已設定總預算 ${fmtMoney(cfg.budgetTWD, 'TWD')}` : '🎯 已清除總預算上限');
     } else if (act === 'copy-summary') {
       const sum = computeSummary();
       copyText(buildLineSummaryText(sum)).then(ok => {
-        if (ok) showToast('📋 已複製花費總結，可直接貼到 LINE 群組！');
+        if (ok) showToast('📋 已複製花費總結，可直接貼到 LINE！');
       });
     } else if (act === 'open-add') {
-      openEditModal(null);
+      openEditModal(null, false);
     } else if (act === 'open-edit') {
       const id = el.getAttribute('data-id');
       const found = list.find(x => x && x.id === id);
-      if (found) openEditModal(found);
-    } else if (act === 'move-up' && vm.isEditor && typeof vm.moveExpenseUp === 'function') {
-      vm.moveExpenseUp(Number(el.getAttribute('data-idx')));
-      scheduleRender(true);
-    } else if (act === 'move-down' && vm.isEditor && typeof vm.moveExpenseDown === 'function') {
-      vm.moveExpenseDown(Number(el.getAttribute('data-idx')));
-      scheduleRender(true);
-    } else if (act === 'delete-exp' && vm.isEditor) {
+      if (found) openEditModal(found, false);
+    } else if (act === 'open-quick-split' && vm.isEditor) {
       const id = el.getAttribute('data-id');
-      const idx = list.findIndex(x => x && x.id === id);
-      if (idx !== -1) {
-        const name = list[idx]?.name || '此筆花費';
-        const doDel = () => {
-          vm.tripData.expenses.splice(idx, 1);
-          scheduleRender(true);
-          showToast('🗑️ 已刪除此筆花費');
-        };
-        if (typeof vm.customConfirm === 'function') {
-          vm.customConfirm(`確定要刪除「${name}」嗎？`, doDel);
-        } else {
-          doDel();
-        }
+      const found = list.find(x => x && x.id === id);
+      if (found) openEditModal(found, true);
+    } else if (act === 'delete-exp') {
+      confirmDeleteExpenseById(el.getAttribute('data-id'), false);
+    } else if (act === 'delete-exp-modal' && state.editOriginalId) {
+      confirmDeleteExpenseById(state.editOriginalId, true);
+    } else if (act === 'toggle-add-mine' && vm.isEditor) {
+      const id = el.getAttribute('data-id');
+      const found = list.find(x => x && x.id === id);
+      if (found && found.split && found.split.enabled) {
+        found.split.addedToMine = found.split.addedToMine === false ? true : false;
+        const sp = calcExpSplit(found);
+        scheduleRender(true);
+        showToast(found.split.addedToMine
+          ? `✅ 已將您的份額 ${fmtMoney(sp.myTWD, 'TWD')} 加入「我的總支出」`
+          : '⬜ 已暫時移出我的個人總支出');
       }
-    } else if (act === 'delete-exp-modal' && vm.isEditor && state.editOriginalId) {
-      const idx = list.findIndex(x => x && x.id === state.editOriginalId);
-      if (idx !== -1) {
-        const name = list[idx]?.name || '此筆花費';
-        const doDel = () => {
-          vm.tripData.expenses.splice(idx, 1);
-          closeModal();
-          scheduleRender(true);
-          showToast('🗑️ 已刪除此筆花費');
-        };
-        if (typeof vm.customConfirm === 'function') {
-          vm.customConfirm(`確定要刪除「${name}」嗎？`, doDel);
-        } else {
-          doDel();
-        }
+    } else if (act === 'toggle-settled' && vm.isEditor) {
+      const id = el.getAttribute('data-id');
+      const found = list.find(x => x && x.id === id);
+      if (found && found.split && found.split.enabled) {
+        found.split.settled = !found.split.settled;
+        scheduleRender(true);
+        showToast(found.split.settled ? '✅ 已標記他人分攤款項收齊' : '💰 已改回待收回狀態');
+      }
+    } else if (act === 'copy-split') {
+      const id = el.getAttribute('data-id');
+      const found = list.find(x => x && x.id === id);
+      if (found) {
+        copyText(buildSingleSplitCopyText(found)).then(ok => {
+          if (ok) showToast('📋 已複製平分金額明細，可直接貼 LINE！');
+        });
       }
     } else if (act === 'draft-cat' && state.editDraft) {
       syncDraftFromDom();
@@ -2083,25 +2632,64 @@
       syncDraftFromDom();
       const code = el.getAttribute('data-val') || 'TWD';
       state.editDraft.currency = code;
-      state.editDraft.exchangeRate = Number(getRatesMap()[code]) || 1;
+      state.editDraft.exchangeRate = code === 'TWD' ? 1 : (Number(getRatesMap()[code]) || 1);
       renderModal();
     } else if (act === 'draft-add-row' && state.editDraft) {
       syncDraftFromDom();
-      state.editDraft.details.push({ id: genId('dt_'), type: 'adult', price: '' });
+      state.editDraft.details.push({ id: genId('dt_'), type: 'single', price: '' });
       renderModal();
     } else if (act === 'draft-del-row' && state.editDraft) {
       syncDraftFromDom();
-      state.editDraft.details.splice(Number(el.getAttribute('data-ridx')), 1);
+      const rIdx = Number(el.getAttribute('data-ridx'));
+      if (!isNaN(rIdx) && state.editDraft.details.length > 1) {
+        state.editDraft.details.splice(rIdx, 1);
+        renderModal();
+      }
+    } else if (act === 'step-split-by' && state.editDraft?.split) {
+      syncDraftFromDom();
+      const next = Math.max(2, (parseInt(state.editDraft.split.splitBy, 10) || 2) + (Number(el.getAttribute('data-delta')) || 0));
+      state.editDraft.split.splitBy = next;
+      if (state.editDraft.split.myShares > next) state.editDraft.split.myShares = next;
+      renderModal();
+    } else if (act === 'pick-split-by' && state.editDraft?.split) {
+      syncDraftFromDom();
+      const num = Math.max(2, Number(el.getAttribute('data-val')) || 2);
+      state.editDraft.split.splitBy = num;
+      if (state.editDraft.split.myShares > num) state.editDraft.split.myShares = num;
+      renderModal();
+    } else if (act === 'step-my-shares' && state.editDraft?.split) {
+      syncDraftFromDom();
+      const maxS = Math.max(2, parseInt(state.editDraft.split.splitBy, 10) || 2);
+      const cur = state.editDraft.split.myShares !== undefined ? Number(state.editDraft.split.myShares) : 1;
+      state.editDraft.split.myShares = Math.min(maxS, Math.max(0, cur + (Number(el.getAttribute('data-delta')) || 0)));
       renderModal();
     } else if (act === 'save-exp') {
       saveEditModal();
+    } else if (act === 'move-up' && vm.isEditor) {
+      const idx = Number(el.getAttribute('data-idx'));
+      if (typeof vm.moveExpenseUp === 'function') {
+        vm.moveExpenseUp(idx);
+      } else if (!isNaN(idx) && idx > 0 && idx < list.length) {
+        const moved = list.splice(idx, 1)[0];
+        list.splice(idx - 1, 0, moved);
+      }
+      scheduleRender(true);
+    } else if (act === 'move-down' && vm.isEditor) {
+      const idx = Number(el.getAttribute('data-idx'));
+      if (typeof vm.moveExpenseDown === 'function') {
+        vm.moveExpenseDown(idx);
+      } else if (!isNaN(idx) && idx >= 0 && idx < list.length - 1) {
+        const moved = list.splice(idx, 1)[0];
+        list.splice(idx + 1, 0, moved);
+      }
+      scheduleRender(true);
     } else if (act === 'close-modal') {
       closeModal();
     }
   }
 
   // ==========================================================================
-  // 10. 安全啟動器：等待 Vue 3 實例掛載並以 flush: 'post' 零閃爍接管
+  // 10. 安全啟動器：掛載 Vue 3 監聽並以 flush: 'post' 零閃爍渲染
   // ==========================================================================
   function findVueProxy() {
     const appEl = document.getElementById('app');
@@ -2125,6 +2713,7 @@
 
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && state.activeModal) {
+        if (vm.confirmDialog?.show || vm.alertDialog?.show) return;
         closeModal();
       }
     });
