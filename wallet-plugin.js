@@ -4,7 +4,7 @@
  * 架構：IIFE + Vue 3 Instance Safe Hooking + Non-Invasive Isolated DOM
  * 特點：完全不修改 index.html 與其他外掛
  *   - 自動將左下角「🚆 動線」替換為「🎫 票夾」
- *   - 自動將左下角「📋 速抄」替換為「🗺️ 路線圖」（地鐵 / JR / 新幹線全螢幕 600% 縮放）
+ *   - 自動將左下角「📋 速抄」替換為「🗺️ 路線圖」（圖片 ＋ PDF 自動轉 4K 高清，全螢幕 600% 縮放）
  * ============================================================================
  */
 (() => {
@@ -59,6 +59,13 @@
     { region: '泰國曼谷', keys: ['曼谷', '泰國', 'bangkok'], icon: '🚇', title: '曼谷 BTS 空鐵路線圖', url: 'https://www.bts.co.th/eng/routemap.html' }
   ];
 
+  // PDF.js 按需載入設定（僅在上傳 PDF 時才動態載入，平時零負擔；含 CJK 中日韓字型表防缺字）
+  const PDFJS_CDN_URL = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';
+  const PDFJS_WORKER_URL = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+  const PDFJS_CMAP_URL = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/cmaps/';
+  const PDFJS_STD_FONT_URL = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/standard_fonts/';
+  let pdfJsLoadPromise = null;
+
   const state = {
     vm: null,
     walletOpen: false,
@@ -79,6 +86,8 @@
     mapEditId: null,
     mapDraft: null,            // { cat, title, sub, url }
     mapUploading: false,
+    mapUploadMsg: '',          // 上傳與 PDF 轉 4K 進度文字
+    pdfPicker: null,           // { pdfDoc, numPages, previewPage, directAdd, baseName, busy, rendering }
     mapFs: null,               // { mapId, zoom, panX, panY, rot, hudHidden } 全螢幕 600% 縮放檢視
     mapDrag: {
       active: false, moved: false, startX: 0, startY: 0, origPanX: 0, origPanY: 0,
@@ -103,6 +112,7 @@
   let staffHostEl = null;
   let mapHostEl = null;
   let mapFsHostEl = null;
+  let pdfPickerHostEl = null;
   let fallbackDockBtnEl = null;
   let fallbackMapBtnEl = null;
 
@@ -1479,6 +1489,78 @@
       }
       .svp-mapfs-btn.svp-rot-btn:hover { background: #fde047; }
 
+      /* 📄 多頁 PDF 預覽挑頁視窗樣式 */
+      .svp-pdf-backdrop {
+        position: fixed;
+        inset: 0;
+        z-index: 850;
+        background: rgba(15, 23, 42, 0.84);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 12px;
+        overscroll-behavior: contain;
+        touch-action: none;
+      }
+      .svp-pdf-preview-stage {
+        position: relative;
+        width: 100%;
+        min-height: 200px;
+        max-height: 44vh;
+        background: #e2e8f0;
+        border: 1.5px solid #cbd5e1;
+        border-radius: 16px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        overflow: hidden;
+        padding: 8px;
+      }
+      .svp-pdf-preview-canvas {
+        max-width: 100%;
+        max-height: 41vh;
+        border-radius: 8px;
+        background: #ffffff;
+        box-shadow: 0 6px 20px rgba(15, 23, 42, 0.16);
+        display: block;
+      }
+      .svp-pdf-pages-strip {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        overflow-x: auto;
+        padding: 2px 0;
+        touch-action: pan-x;
+      }
+      .svp-pdf-page-btn {
+        flex-shrink: 0;
+        border: 1.5px solid #cbd5e1;
+        background: #ffffff;
+        color: #475569;
+        border-radius: 999px;
+        padding: 4px 11px;
+        font-size: 11.5px;
+        font-weight: 900;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .svp-pdf-page-btn.svp-active {
+        background: #0f766e;
+        border-color: #0f766e;
+        color: #ffffff;
+      }
+      .svp-pdf-foot {
+        padding: 11px 14px;
+        background: #ffffff;
+        border-top: 1px solid #e2e8f0;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 7px;
+        flex-shrink: 0;
+      }
+
       @media print {
         #svp-overlay-root, #svp-btn-wallet, #svp-btn-map, .svp-fallback-btn { display: none !important; }
       }
@@ -1509,6 +1591,9 @@
     mapFsHostEl = document.createElement('div');
     mapFsHostEl.id = 'svp-mapfs-host';
 
+    pdfPickerHostEl = document.createElement('div');
+    pdfPickerHostEl.id = 'svp-pdfpicker-host';
+
     fallbackDockBtnEl = document.createElement('button');
     fallbackDockBtnEl.type = 'button';
     fallbackDockBtnEl.className = 'svp-fallback-btn svp-hidden';
@@ -1528,6 +1613,7 @@
     overlayRootEl.appendChild(staffHostEl);
     overlayRootEl.appendChild(mapHostEl);
     overlayRootEl.appendChild(mapFsHostEl);
+    overlayRootEl.appendChild(pdfPickerHostEl);
     document.body.appendChild(overlayRootEl);
 
     walletHostEl.addEventListener('click', handleWalletClick);
@@ -1554,6 +1640,8 @@
     mapFsHostEl.addEventListener('touchstart', handleMapFsTouchStart, { passive: false });
     mapFsHostEl.addEventListener('touchmove', handleMapFsTouchMove, { passive: false });
     mapFsHostEl.addEventListener('touchend', handleMapFsTouchEnd, { passive: true });
+
+    pdfPickerHostEl.addEventListener('click', handlePdfPickerClick);
   }
 
   function showToast(msg) {
@@ -1584,7 +1672,7 @@
 
   function unlockScroll() {
     if (!state.scrollLocked) return;
-    if (state.walletOpen || state.showStaff || state.mapOpen || state.mapFs) return;
+    if (state.walletOpen || state.showStaff || state.mapOpen || state.mapFs || state.pdfPicker) return;
     state.scrollLocked = false;
     document.body.classList.remove('svp-fs-open');
     document.body.style.overflow = state.bodyPrevOverflow || '';
@@ -2586,59 +2674,450 @@
     renderMapDrawer(false);
   }
 
+  // --- PDF.js 動態按需載入 ＆ 4K 安全高畫質轉換引擎 ---
+  function isPdfFile(file) {
+    if (!file) return false;
+    const type = String(file.type || '').toLowerCase();
+    const name = String(file.name || '').toLowerCase();
+    return type === 'application/pdf' || name.endsWith('.pdf');
+  }
+
+  function detectMapCategory(name) {
+    const clean = String(name || '');
+    if (/jr|新幹線|鐵道|火車|shinkansen|rail/i.test(clean)) return 'rail';
+    if (/巴士|公車|纜車|bus|loople/i.test(clean)) return 'bus';
+    if (/樂園|園區|樓層|disney|usj|outlet|floor|park/i.test(clean)) return 'park';
+    return 'metro';
+  }
+
+  function loadPdfJsLib() {
+    if (window.pdfjsLib && typeof window.pdfjsLib.getDocument === 'function') {
+      try {
+        window.pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS_WORKER_URL;
+      } catch (e) {}
+      return Promise.resolve(window.pdfjsLib);
+    }
+    if (pdfJsLoadPromise) return pdfJsLoadPromise;
+
+    pdfJsLoadPromise = new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = PDFJS_CDN_URL;
+      script.async = true;
+      script.onload = () => {
+        if (window.pdfjsLib && typeof window.pdfjsLib.getDocument === 'function') {
+          try {
+            window.pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS_WORKER_URL;
+          } catch (e) {}
+          resolve(window.pdfjsLib);
+        } else {
+          pdfJsLoadPromise = null;
+          reject(new Error('PDF 引擎初始化失敗'));
+        }
+      };
+      script.onerror = () => {
+        pdfJsLoadPromise = null;
+        reject(new Error('無法載入 PDF 轉換元件，請確認網路連線'));
+      };
+      document.head.appendChild(script);
+    });
+    return pdfJsLoadPromise;
+  }
+
+  async function openPdfDocumentFromFile(file) {
+    const pdfjsLib = await loadPdfJsLib();
+    const arrayBuffer = await file.arrayBuffer();
+    const loadingTask = pdfjsLib.getDocument({
+      data: new Uint8Array(arrayBuffer),
+      cMapUrl: PDFJS_CMAP_URL,
+      cMapPacked: true,
+      standardFontDataUrl: PDFJS_STD_FONT_URL
+    });
+    return loadingTask.promise;
+  }
+
+  /**
+   * 將指定 PDF 頁渲染成 4K 等級超清晰 JPEG（自動鎖定 iOS Safari 畫布像素上限防白圖）
+   */
+  async function renderPdfPageTo4KBlob(pdfDoc, pageNum) {
+    const page = await pdfDoc.getPage(pageNum);
+    const baseVp = page.getViewport({ scale: 1 });
+    const baseW = Math.max(1, baseVp.width);
+    const baseH = Math.max(1, baseVp.height);
+
+    // 目標最長邊 3600px，同時限制總像素 <= 1300 萬以確保 iPhone Safari 100% 不閃退變白
+    const scaleByEdge = 3600 / Math.max(baseW, baseH);
+    const scaleByArea = Math.sqrt(13000000 / (baseW * baseH));
+    const safeScale = Math.min(4.5, Math.max(1.2, Math.min(scaleByEdge, scaleByArea)));
+    const vp = page.getViewport({ scale: safeScale });
+
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.floor(vp.width));
+    canvas.height = Math.max(1, Math.floor(vp.height));
+
+    const ctx = canvas.getContext('2d', { alpha: false });
+    // 先鋪上純白底色，避免透明向量 PDF 轉 JPEG 後底色變黑
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    await page.render({ canvasContext: ctx, viewport: vp }).promise;
+
+    const blob = await new Promise((resolve, reject) => {
+      canvas.toBlob((b) => {
+        if (b) resolve(b);
+        else reject(new Error('畫布轉換圖片失敗'));
+      }, 'image/jpeg', 0.92);
+    });
+
+    // 立即釋放畫布記憶體
+    canvas.width = 0;
+    canvas.height = 0;
+    return blob;
+  }
+
+  async function uploadBlobToImgBB(fileOrBlob, fileName = 'transit-map.jpg') {
+    const fd = new FormData();
+    if (fileOrBlob instanceof File) {
+      fd.append('image', fileOrBlob);
+    } else {
+      fd.append('image', fileOrBlob, fileName);
+    }
+    fd.append('key', '722bc54189bddc68e1f3a24d1c02d6de');
+    const res = await fetch('https://api.imgbb.com/1/upload', { method: 'POST', body: fd });
+    const data = await res.json();
+    if (data?.success && data?.data?.url) {
+      return data.data.url;
+    }
+    throw new Error('圖床上傳回應失敗');
+  }
+
+  function setMapUploadState(uploading, msg = '') {
+    state.mapUploading = uploading;
+    state.mapUploadMsg = msg;
+    if (state.mapOpen) renderMapDrawer(false);
+  }
+
+  function addMapRecord(title, url, isPdfConverted) {
+    const vm = state.vm;
+    if (!vm?.tripData) return null;
+    if (!Array.isArray(vm.tripData.transitMaps)) vm.tripData.transitMaps = [];
+    const newId = genId('tm_');
+    vm.tripData.transitMaps.unshift({
+      id: newId,
+      cat: detectMapCategory(title),
+      title: title || '交通路線圖',
+      sub: isPdfConverted ? 'PDF 轉 4K 高清大圖 · 支援 600% 縮放' : '高清原圖 · 點擊全螢幕 600% 縮放',
+      url
+    });
+    return newId;
+  }
+
+  // --- 多頁 PDF 預覽挑頁視窗 ---
+  function openPdfPicker(pdfDoc, baseName, directAdd) {
+    lockScroll();
+    state.pdfPicker = {
+      pdfDoc,
+      numPages: pdfDoc.numPages || 1,
+      previewPage: 1,
+      directAdd: Boolean(directAdd),
+      baseName: baseName || '路線圖',
+      busy: false,
+      busyText: ''
+    };
+    renderPdfPickerModal();
+    drawPdfPickerPreview();
+  }
+
+  function closePdfPicker() {
+    if (!state.pdfPicker) return;
+    const doc = state.pdfPicker.pdfDoc;
+    state.pdfPicker = null;
+    if (pdfPickerHostEl) pdfPickerHostEl.innerHTML = '';
+    if (doc && typeof doc.destroy === 'function') {
+      try { doc.destroy(); } catch (e) {}
+    }
+    unlockScroll();
+  }
+
+  async function drawPdfPickerPreview() {
+    const p = state.pdfPicker;
+    if (!p || !p.pdfDoc) return;
+    const targetPage = p.previewPage;
+    const canvas = document.getElementById('svp-pdf-preview-canvas');
+    const loadingEl = document.getElementById('svp-pdf-preview-loading');
+    if (!canvas) return;
+    if (loadingEl) loadingEl.style.display = 'block';
+
+    try {
+      const page = await p.pdfDoc.getPage(targetPage);
+      if (!state.pdfPicker || state.pdfPicker.previewPage !== targetPage) return;
+      const baseVp = page.getViewport({ scale: 1 });
+      const scale = Math.min(1.5, 680 / Math.max(baseVp.width, baseVp.height, 1));
+      const vp = page.getViewport({ scale });
+
+      canvas.width = Math.max(1, Math.floor(vp.width));
+      canvas.height = Math.max(1, Math.floor(vp.height));
+      const ctx = canvas.getContext('2d', { alpha: false });
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({ canvasContext: ctx, viewport: vp }).promise;
+    } catch (e) {
+      showToast('⚠️ 此頁預覽渲染失敗，仍可嘗試匯入');
+    } finally {
+      if (loadingEl) loadingEl.style.display = 'none';
+    }
+  }
+
+  function renderPdfPickerModal() {
+    if (!pdfPickerHostEl || !state.pdfPicker) {
+      if (pdfPickerHostEl) pdfPickerHostEl.innerHTML = '';
+      return;
+    }
+    const p = state.pdfPicker;
+    const pageButtonsHtml = Array.from({ length: p.numPages }, (_, i) => {
+      const num = i + 1;
+      return `
+        <button type="button" class="svp-pdf-page-btn ${num === p.previewPage ? 'svp-active' : ''}"
+                data-pact="goto-page" data-page="${num}" ${p.busy ? 'disabled' : ''}>
+          第 ${num} 頁
+        </button>
+      `;
+    }).join('');
+
+    pdfPickerHostEl.innerHTML = `
+      <div class="svp-pdf-backdrop" data-pact="close-bg">
+        <div class="svp-modal" style="max-width:450px;">
+          <div class="svp-head svp-map-head">
+            <div style="min-width:0;">
+              <h3 class="svp-head-title"><span>📄</span><span>選擇要匯入的 PDF 頁面</span></h3>
+              <div class="svp-head-sub" style="color:#ccfbf1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+                ${esc(p.baseName)}.pdf · 共 ${p.numPages} 頁（將自動轉為 4K 高清大圖）
+              </div>
+            </div>
+            <button type="button" class="svp-close-btn" data-pact="close" ${p.busy ? 'disabled' : ''}>✕</button>
+          </div>
+
+          <div class="svp-body" style="gap:10px;">
+            <div class="svp-pdf-preview-stage">
+              <button type="button" class="svp-staff-arrow svp-staff-prev" data-pact="prev-page" ${p.previewPage <= 1 || p.busy ? 'disabled' : ''}>‹</button>
+              <canvas id="svp-pdf-preview-canvas" class="svp-pdf-preview-canvas"></canvas>
+              <button type="button" class="svp-staff-arrow svp-staff-next" data-pact="next-page" ${p.previewPage >= p.numPages || p.busy ? 'disabled' : ''}>›</button>
+              <div id="svp-pdf-preview-loading" style="position:absolute;padding:5px 12px;border-radius:999px;background:rgba(15,23,42,0.82);color:#ffffff;font-size:11.5px;font-weight:900;">
+                ⏳ 預覽載入中...
+              </div>
+            </div>
+
+            <div class="svp-pdf-pages-strip svp-no-scroll">${pageButtonsHtml}</div>
+
+            ${p.busy ? `
+              <div style="background:#f0fdfa;border:1.5px solid #5eead4;border-radius:12px;padding:8px 12px;font-size:12px;font-weight:900;color:#0f766e;text-align:center;">
+                ⏳ ${esc(p.busyText || '正在將 PDF 轉成 4K 超高清大圖並上傳...')}
+              </div>
+            ` : `
+              <div style="font-size:11px;font-weight:700;color:#64748b;text-align:center;">
+                💡 請先確認上方預覽畫面是您要的路線圖，再按下方按鈕匯入！
+              </div>
+            `}
+          </div>
+
+          <div class="svp-pdf-foot">
+            <button type="button" class="svp-btn-cancel" data-pact="close" ${p.busy ? 'disabled' : ''}>取消</button>
+            ${(p.directAdd && p.numPages <= 6) ? `
+              <button type="button" class="svp-btn-cancel" style="border-color:#0f766e;color:#0f766e;background:#f0fdfa;font-weight:900;"
+                      data-pact="import-all" ${p.busy ? 'disabled' : ''}>
+                📚 全部匯入 (${p.numPages} 頁)
+              </button>
+            ` : ''}
+            <button type="button" class="svp-btn-save" style="background:linear-gradient(135deg,#0d9488,#0f766e);"
+                    data-pact="import-current" ${p.busy ? 'disabled' : ''}>
+              ${p.busy ? '⏳ 轉換上傳中...' : `📥 匯入第 ${p.previewPage} 頁（轉 4K）`}
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  async function runPdfPagesImport(pageNumbers) {
+    const p = state.pdfPicker;
+    if (!p || p.busy || !Array.isArray(pageNumbers) || pageNumbers.length === 0) return;
+
+    p.busy = true;
+    let okCount = 0;
+    let firstAddedId = null;
+    const total = pageNumbers.length;
+
+    try {
+      for (let i = 0; i < total; i++) {
+        const pg = pageNumbers[i];
+        p.busyText = total > 1
+          ? `正在轉換第 ${pg} 頁為 4K 高清大圖 (${i + 1}/${total})...`
+          : `正在將第 ${pg} 頁轉為 4K 高清大圖...`;
+        renderPdfPickerModal();
+        drawPdfPickerPreview();
+
+        const blob = await renderPdfPageTo4KBlob(p.pdfDoc, pg);
+
+        p.busyText = total > 1
+          ? `正在上傳第 ${pg} 頁高清大圖至雲端 (${i + 1}/${total})...`
+          : '正在上傳 4K 高清路線圖至雲端...';
+        renderPdfPickerModal();
+
+        const uploadedUrl = await uploadBlobToImgBB(blob, `${p.baseName}-p${pg}.jpg`);
+        okCount += 1;
+
+        if (p.directAdd) {
+          const title = total > 1 || p.numPages > 1 ? `${p.baseName} (P${pg})` : p.baseName;
+          const newId = addMapRecord(title, uploadedUrl, true);
+          if (!firstAddedId) firstAddedId = newId;
+        } else if (state.mapDraft) {
+          state.mapDraft.url = uploadedUrl;
+          if (!state.mapDraft.title) {
+            state.mapDraft.title = p.numPages > 1 ? `${p.baseName} (P${pg})` : p.baseName;
+          }
+          if (!state.mapDraft.sub) {
+            state.mapDraft.sub = 'PDF 轉 4K 高清大圖 · 支援 600% 縮放';
+          }
+        }
+      }
+
+      const wasDirect = p.directAdd;
+      closePdfPicker();
+      if (state.mapOpen) renderMapDrawer(false);
+      if (okCount > 0) {
+        showToast(wasDirect
+          ? `✅ 已將 PDF 轉成 ${okCount} 張 4K 高清路線圖並同步雲端`
+          : '✅ PDF 已轉成 4K 高清圖，請確認標題後儲存');
+        if (wasDirect && okCount === 1 && firstAddedId) {
+          openMapFullscreen(firstAddedId);
+        }
+      }
+    } catch (err) {
+      console.error('[wallet-plugin] pdf import error:', err);
+      if (state.pdfPicker) {
+        state.pdfPicker.busy = false;
+        state.pdfPicker.busyText = '';
+        renderPdfPickerModal();
+        drawPdfPickerPreview();
+      }
+      showToast('⚠️ PDF 轉換或上傳失敗，請確認檔案未加密且網路正常');
+    }
+  }
+
+  function handlePdfPickerClick(e) {
+    const p = state.pdfPicker;
+    if (!p || p.busy) return;
+    if (e.target && e.target.getAttribute && e.target.getAttribute('data-pact') === 'close-bg') {
+      closePdfPicker();
+      return;
+    }
+    const el = e.target.closest ? e.target.closest('[data-pact]') : null;
+    if (!el) return;
+    const act = el.getAttribute('data-pact');
+    if (act === 'close-bg') return;
+
+    if (act === 'close') {
+      closePdfPicker();
+    } else if (act === 'prev-page' && p.previewPage > 1) {
+      p.previewPage -= 1;
+      renderPdfPickerModal();
+      drawPdfPickerPreview();
+    } else if (act === 'next-page' && p.previewPage < p.numPages) {
+      p.previewPage += 1;
+      renderPdfPickerModal();
+      drawPdfPickerPreview();
+    } else if (act === 'goto-page') {
+      const target = Math.min(Math.max(1, Number(el.getAttribute('data-page')) || 1), p.numPages);
+      if (target !== p.previewPage) {
+        p.previewPage = target;
+        renderPdfPickerModal();
+        drawPdfPickerPreview();
+      }
+    } else if (act === 'import-current') {
+      runPdfPagesImport([p.previewPage]);
+    } else if (act === 'import-all') {
+      const pages = Array.from({ length: p.numPages }, (_, i) => i + 1);
+      runPdfPagesImport(pages);
+    }
+  }
+
   async function uploadTransitMapFiles(files, directAdd = false) {
     const vm = state.vm;
     if (!vm?.isEditor || !files || files.length === 0) return;
     if (!directAdd && state.mapDraft) syncMapDraftFromDom();
 
-    state.mapUploading = true;
-    renderMapDrawer(false);
+    const fileArr = Array.from(files);
+    setMapUploadState(true, '正在準備上傳路線圖...');
 
     let okCount = 0;
     let firstAddedId = null;
+    let openedMultiPicker = false;
     if (!Array.isArray(vm.tripData.transitMaps)) vm.tripData.transitMaps = [];
 
-    for (const file of Array.from(files)) {
-      const fd = new FormData();
-      fd.append('image', file);
-      fd.append('key', '722bc54189bddc68e1f3a24d1c02d6de');
+    for (const file of fileArr) {
+      const cleanName = String(file.name || '').replace(/\.[^.]+$/, '').trim() || '交通路線圖';
       try {
-        const res = await fetch('https://api.imgbb.com/1/upload', { method: 'POST', body: fd });
-        const data = await res.json();
-        const uploadedUrl = data?.data?.url;
-        if (data?.success && uploadedUrl) {
+        if (isPdfFile(file)) {
+          setMapUploadState(true, `正在讀取 PDF「${cleanName}」...`);
+          const pdfDoc = await openPdfDocumentFromFile(file);
+
+          // 多頁 PDF：開啟預覽挑頁視窗讓使用者確認要匯入哪一頁
+          if (pdfDoc.numPages > 1 && fileArr.length === 1) {
+            setMapUploadState(false, '');
+            openedMultiPicker = true;
+            openPdfPicker(pdfDoc, cleanName, directAdd);
+            return;
+          }
+
+          // 1 頁 PDF（或一次多檔混選時預設轉第 1 頁）：直接全自動轉 4K 高清上傳
+          setMapUploadState(true, `正在將 PDF「${cleanName}」轉為 4K 高清大圖...`);
+          const blob = await renderPdfPageTo4KBlob(pdfDoc, 1);
+          try { pdfDoc.destroy(); } catch (e) {}
+
+          setMapUploadState(true, `正在上傳 4K 高清圖「${cleanName}」至雲端...`);
+          const uploadedUrl = await uploadBlobToImgBB(blob, `${cleanName}.jpg`);
           okCount += 1;
+
           if (directAdd) {
-            const cleanName = String(file.name || '').replace(/\.[^.]+$/, '').trim() || '交通路線圖';
-            const newId = genId('tm_');
+            const newId = addMapRecord(cleanName, uploadedUrl, true);
             if (!firstAddedId) firstAddedId = newId;
-            vm.tripData.transitMaps.unshift({
-              id: newId,
-              cat: /jr|新幹線|鐵道|火車|shinkansen|rail/i.test(cleanName) ? 'rail' : (/巴士|公車|纜車|bus/i.test(cleanName) ? 'bus' : 'metro'),
-              title: cleanName,
-              sub: '高清原圖 · 點擊全螢幕 600% 縮放',
-              url: uploadedUrl
-            });
           } else if (state.mapDraft) {
             state.mapDraft.url = uploadedUrl;
-            if (!state.mapDraft.title) {
-              state.mapDraft.title = String(file.name || '').replace(/\.[^.]+$/, '').trim();
-            }
+            if (!state.mapDraft.title) state.mapDraft.title = cleanName;
+            if (!state.mapDraft.sub) state.mapDraft.sub = 'PDF 轉 4K 高清大圖 · 支援 600% 縮放';
+          }
+        } else {
+          // 一般圖片（JPG / PNG / WebP）：維持原圖高清直傳
+          setMapUploadState(true, `正在上傳高清原圖「${cleanName}」...`);
+          const uploadedUrl = await uploadBlobToImgBB(file, file.name);
+          okCount += 1;
+
+          if (directAdd) {
+            const newId = addMapRecord(cleanName, uploadedUrl, false);
+            if (!firstAddedId) firstAddedId = newId;
+          } else if (state.mapDraft) {
+            state.mapDraft.url = uploadedUrl;
+            if (!state.mapDraft.title) state.mapDraft.title = cleanName;
           }
         }
       } catch (e) {
-        showToast('⚠️ 路線圖上傳失敗，請檢查網路連線');
+        console.error('[wallet-plugin] map upload error:', e);
+        showToast(isPdfFile(file)
+          ? `⚠️ PDF「${cleanName}」轉換失敗，請確認檔案未加密且網路正常`
+          : '⚠️ 路線圖上傳失敗，請檢查網路連線');
         break;
       }
     }
 
-    state.mapUploading = false;
-    if (okCount > 0) {
-      showToast(directAdd ? `✅ 已上傳 ${okCount} 張高清路線圖並同步雲端` : '✅ 圖片上傳完成，請確認標題後儲存');
-    }
-    if (state.mapOpen) renderMapDrawer(false);
-    if (directAdd && okCount === 1 && firstAddedId) {
-      openMapFullscreen(firstAddedId);
+    if (!openedMultiPicker) {
+      setMapUploadState(false, '');
+      if (okCount > 0) {
+        showToast(directAdd
+          ? `✅ 已上傳 ${okCount} 張高清路線圖並同步雲端`
+          : '✅ 路線圖已就緒，請確認標題後儲存');
+      }
+      if (directAdd && okCount === 1 && firstAddedId) {
+        openMapFullscreen(firstAddedId);
+      }
     }
   }
 
@@ -2681,15 +3160,16 @@
             </div>
 
             <div class="svp-field">
-              <label>🖼️ 高清圖片網址或直接上傳（支援多張大圖，自動同步雲端）</label>
+              <label>🖼️ 貼上圖片網址，或直接上傳「圖片 / 官方 PDF（自動轉 4K）」</label>
               ${d.url ? `<img src="${esc(d.url)}" style="width:100%;max-height:110px;object-fit:cover;border-radius:10px;border:1px solid #cbd5e1;margin-bottom:6px;" alt="" />` : ''}
               <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
-                <input id="svp-m-url" type="text" class="svp-input" style="flex:1;min-width:155px;padding:6px 9px;font-size:11.5px;" value="${esc(d.url)}" placeholder="貼上圖片網址，或按右側選圖..." />
+                <input id="svp-m-url" type="text" class="svp-input" style="flex:1;min-width:155px;padding:6px 9px;font-size:11.5px;" value="${esc(d.url)}" placeholder="貼上圖片網址，或按右側選圖/PDF..." />
                 <label class="svp-upload-lbl" style="border-color:#14b8a6;background:#f0fdfa;color:#0f766e;">
-                  <span>${state.mapUploading ? '⏳ 上傳中...' : '📁 選圖上傳'}</span>
-                  <input type="file" accept="image/*" data-svp-map-form-upload="1" ${state.mapUploading ? 'disabled' : ''} />
+                  <span>${state.mapUploading ? '⏳ 處理中...' : '📁 選圖 / PDF'}</span>
+                  <input type="file" accept="image/*,.pdf,application/pdf" data-svp-map-form-upload="1" ${state.mapUploading ? 'disabled' : ''} />
                 </label>
               </div>
+              ${state.mapUploading && state.mapUploadMsg ? `<div style="font-size:11px;font-weight:800;color:#0f766e;margin-top:4px;">⏳ ${esc(state.mapUploadMsg)}</div>` : ''}
             </div>
 
             <div class="svp-form-foot">
@@ -2705,12 +3185,12 @@
           <div style="display:flex;align-items:center;gap:9px;min-width:0;">
             <span style="width:36px;height:36px;border-radius:11px;background:#ccfbf1;color:#0f766e;display:flex;align-items:center;justify-content:center;font-size:18px;flex-shrink:0;">📁</span>
             <div style="min-width:0;">
-              <div style="font-size:12.5px;font-weight:900;color:#115e59;">${state.mapUploading ? '⏳ 正在上傳高清路線圖至雲端...' : '一鍵上傳地鐵 / JR / 新幹線 / 園區圖'}</div>
-              <div style="font-size:10.5px;font-weight:700;color:#64748b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">支援一次選多張原圖 · 存雲端全團共用 · 支援 600% 縮放</div>
+              <div style="font-size:12.5px;font-weight:900;color:#115e59;">${state.mapUploading ? `⏳ ${esc(state.mapUploadMsg || '正在處理高清路線圖...')}` : '一鍵上傳地鐵 / JR / 新幹線（支援圖片 ＆ PDF）'}</div>
+              <div style="font-size:10.5px;font-weight:700;color:#64748b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">官方 PDF 自動轉 4K 超高清 · 圖片原圖直傳 · 全團同步共用</div>
             </div>
           </div>
-          <span style="padding:5px 10px;border-radius:9px;background:#0f766e;color:#ffffff;font-size:11px;font-weight:900;white-space:nowrap;flex-shrink:0;">${state.mapUploading ? '上傳中' : '選圖'}</span>
-          <input type="file" accept="image/*" multiple data-svp-map-quick-upload="1" ${state.mapUploading ? 'disabled' : ''} />
+          <span style="padding:5px 10px;border-radius:9px;background:#0f766e;color:#ffffff;font-size:11px;font-weight:900;white-space:nowrap;flex-shrink:0;">${state.mapUploading ? '處理中' : '選圖 / PDF'}</span>
+          <input type="file" accept="image/*,.pdf,application/pdf" multiple data-svp-map-quick-upload="1" ${state.mapUploading ? 'disabled' : ''} />
         </label>
       ` : '';
 
@@ -2720,7 +3200,7 @@
             <div style="font-size:38px;opacity:0.55;">🗺️</div>
             <div style="font-size:13.5px;font-weight:900;color:#475569;">本趟行程還沒有加入交通路線圖</div>
             <div style="font-size:11.5px;font-weight:700;color:#94a3b8;line-height:1.5;">
-              可點上方「📁 選圖」直接上傳手機裡的地鐵、JR、新幹線或遊樂園地圖，或切到「🌐 官方高清圖入口」下載最新路網！
+              點上方「📁 選圖 / PDF」可直接上傳手機裡的圖片或官網下載的向量 <b>PDF</b>（自動轉 4K 高清不糊），或切到「🌐 官方高清圖入口」下載最新路網！
             </div>
             <button type="button" class="svp-btn-save" style="margin-top:4px;background:linear-gradient(135deg,#0d9488,#0f766e);" data-mact="switch-tab" data-tab="library">
               🌐 查看官方高清圖入口
@@ -2762,7 +3242,7 @@
 
       bodyHtml = `
         <div style="background:#f0fdfa;border:1.5px solid #99f6e4;border-radius:14px;padding:10px 12px;font-size:11.5px;font-weight:700;color:#115e59;line-height:1.5;">
-          💡 點選下方官方網頁儲存高清路網圖（或截圖），再切回「<b>⭐ 本趟路線圖</b>」上傳，即可同步給全團並隨時開啟 <b>600% 全螢幕縮放 ＋ 90° 橫轉</b>！
+          💡 點選下方官方網頁直接下載 <b>向量 PDF</b>（最清晰！）或高清圖片，再切回「<b>⭐ 本趟路線圖</b>」上傳，系統會自動轉 <b>4K 超高清大圖</b>並同步全團，放大 <b>600% ＋ 90° 橫轉</b>都不糊！
         </div>
 
         ${recLinks.length > 0 ? `
@@ -3221,10 +3701,14 @@
     injectStyles();
     ensureOverlayDom();
 
-    // 鍵盤操作支援（ESC 依序關閉全螢幕路線圖／亮票燈箱 ➔ 關閉路線圖／票夾；左右鍵切換多張 QR）
+    // 鍵盤操作支援（ESC 依序關閉全螢幕路線圖／PDF 挑頁視窗／亮票燈箱 ➔ 關閉路線圖／票夾；左右鍵切換多張 QR）
     document.addEventListener('keydown', (e) => {
       if (state.mapFs) {
         if (e.key === 'Escape') closeMapFullscreen();
+        return;
+      }
+      if (state.pdfPicker) {
+        if (e.key === 'Escape' && !state.pdfPicker.busy) closePdfPicker();
         return;
       }
       if (state.showStaff) {
@@ -3252,6 +3736,7 @@
       vm.$watch(() => vm.appState, (appState) => {
         if (appState !== 'TRIP') {
           closeMapFullscreen();
+          closePdfPicker();
           closeMapDrawer();
           closeStaffView();
           closeWallet();
