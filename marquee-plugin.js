@@ -1587,6 +1587,8 @@
     if (!vm) return;
 
     if (e.target && e.target.getAttribute && e.target.getAttribute('data-act') === 'close-bg') {
+      // 方案 2 防呆：跑馬燈設定與手動公告編輯表單禁止點擊黑背景誤關
+      if (state.activeModal === 'settings') return;
       closeModal();
       return;
     }
