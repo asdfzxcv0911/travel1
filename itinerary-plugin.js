@@ -5172,6 +5172,10 @@
     if (!vm) return;
 
     if (e.target && e.target.getAttribute && e.target.getAttribute('data-act') === 'close-backdrop') {
+      // 方案 2 防呆：景點 / 交通 / 備案編輯表單禁止點擊黑背景誤關，防止選字拖出視窗丟稿
+      if (state.activeModal === 'spot-edit' || state.activeModal === 'transit-edit' || state.activeModal === 'backup-edit') {
+        return;
+      }
       closeModal();
       return;
     }
