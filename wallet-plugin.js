@@ -2350,6 +2350,8 @@
     if (!vm) return;
 
     if (e.target && e.target.getAttribute && e.target.getAttribute('data-act') === 'close-wallet-bg') {
+      // 方案 2 防呆：正在填寫新增／編輯憑證表單時禁止點擊黑背景誤關
+      if (state.addingMode) return;
       closeWallet();
       return;
     }
@@ -3460,6 +3462,8 @@
     if (!vm) return;
 
     if (e.target && e.target.getAttribute && e.target.getAttribute('data-mact') === 'close-map-bg') {
+      // 方案 2 防呆：正在填寫新增／編輯路線圖表單時禁止點擊黑背景誤關
+      if (state.mapAddingMode) return;
       closeMapDrawer();
       return;
     }
