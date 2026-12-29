@@ -2627,6 +2627,10 @@
     if (!vm) return;
 
     if (e.target && e.target.getAttribute && e.target.getAttribute('data-act') === 'close-backdrop') {
+      // 方案 2 防呆：記帳編輯與預算輸入表單禁止點擊黑背景誤關，防止選字拖出視窗丟稿
+      if (state.activeModal === 'edit' || state.activeModal === 'budget') {
+        return;
+      }
       closeModal();
       return;
     }
