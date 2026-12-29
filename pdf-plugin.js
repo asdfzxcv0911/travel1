@@ -1257,17 +1257,25 @@
   }
 
   /**
-   * 🛂 入境卡小抄 ＆ 🆘 緊急聯絡資訊章節
+   * 🛂 入境卡小抄 ＆ 🆘 緊急聯絡資訊章節（空白欄位自動由第 1 筆去程航班與第 1 晚住宿補齊）
    */
   function buildEmergencySectionHtml(t, includeVouchers) {
-    const em = t.emergencyInfo;
-    if (!em || typeof em !== 'object') return '';
+    const em = (t.emergencyInfo && typeof t.emergencyInfo === 'object') ? t.emergencyInfo : {};
+    const flights = Array.isArray(t.flights) ? t.flights.filter(Boolean) : [];
+    const hotels = Array.isArray(t.accommodations) ? t.accommodations.filter(Boolean) : [];
+    const firstOut = flights.find(f => (f.bound || '去程') === '去程') || flights[0];
+    const firstHotel = hotels[0];
+
+    const flightNo = String(em.flightNo || '').trim() || String(firstOut?.bookingRef || firstOut?.flightNo || '').trim().toUpperCase();
+    const hotelName = String(em.hotelName || '').trim() || [firstHotel?.nameEn, firstHotel?.name].filter(Boolean).join(' / ');
+    const hotelAddress = String(em.hotelAddress || '').trim() || String(firstHotel?.address || '').trim();
+    const hotelPhone = String(em.hotelPhone || '').trim() || String(firstHotel?.phone || '').trim();
 
     const entryCells = [];
-    if (em.flightNo) entryCells.push(`<div class="kv"><span class="kv-lbl">抵達航班 Flight No.</span><div class="kv-val mono">${esc(em.flightNo)}</div></div>`);
-    if (em.hotelPhone) entryCells.push(`<div class="kv"><span class="kv-lbl">第一晚飯店電話 Hotel Phone</span><div class="kv-val tnum">${esc(em.hotelPhone)}</div></div>`);
-    if (em.hotelName) entryCells.push(`<div class="kv span-2"><span class="kv-lbl">第一晚飯店名稱 Hotel Name</span><div class="kv-val">${esc(stripUrls(em.hotelName))}</div></div>`);
-    const cleanAddr = nl2brClean(em.hotelAddress);
+    if (flightNo) entryCells.push(`<div class="kv"><span class="kv-lbl">抵達航班 Flight No.</span><div class="kv-val mono">${esc(flightNo)}</div></div>`);
+    if (hotelPhone) entryCells.push(`<div class="kv"><span class="kv-lbl">第一晚飯店電話 Hotel Phone</span><div class="kv-val tnum">${esc(hotelPhone)}</div></div>`);
+    if (hotelName) entryCells.push(`<div class="kv span-2"><span class="kv-lbl">第一晚飯店名稱 Hotel Name</span><div class="kv-val">${esc(stripUrls(hotelName))}</div></div>`);
+    const cleanAddr = nl2brClean(hotelAddress);
     if (cleanAddr) entryCells.push(`<div class="kv span-2"><span class="kv-lbl">第一晚飯店地址 Hotel Address</span><div class="kv-val">${cleanAddr}</div></div>`);
 
     const qrList = includeVouchers && Array.isArray(em.qrImages) ? em.qrImages.filter(Boolean) : [];
@@ -1787,7 +1795,7 @@
   }
 
   /**
-   * 💸 花費預算明細章節（整合總預算進度、人均分攤、分類佔比與明細靠右等寬對齊）
+   * 💸 花費預算明細章節（整合整筆多人平分、總預算進度、人均分攤、分類佔比與明細靠右等寬對齊）
    */
   function buildExpensesSectionHtml(t, vm) {
     const list = Array.isArray(t.expenses) ? t.expenses.filter(Boolean) : [];
@@ -1812,39 +1820,93 @@
       return calcForeign(exp) * r;
     };
 
-    const included = list.filter(e => e.isIncluded !== false);
-    const grandTotal = included.reduce((s, e) => s + calcTWD(e), 0);
+    const calcSplitPdf = (exp) => {
+      const grossForeign = calcForeign(exp);
+      const grossTWD = Math.round(calcTWD(exp));
+      const isIncluded = exp.isIncluded !== false;
+      const sp = exp.split;
+      if (!sp || !sp.enabled) {
+        return {
+          isSplit: false, grossForeign, grossTWD,
+          myForeign: grossForeign, myTWD: grossTWD,
+          perForeign: grossForeign, perTWD: grossTWD,
+          othersTWD: 0, splitBy: 1, myShares: 1,
+          addedToMine: true, settled: false,
+          effectiveTWD: isIncluded ? grossTWD : 0
+        };
+      }
+      const splitBy = Math.max(2, parseInt(sp.splitBy, 10) || 2);
+      const rawMy = sp.myShares !== undefined && sp.myShares !== null ? Number(sp.myShares) : 1;
+      const myShares = Math.min(splitBy, Math.max(0, isNaN(rawMy) ? 1 : rawMy));
+      const perForeign = grossForeign / splitBy;
+      const perTWD = Math.round(grossTWD / splitBy);
+      const myForeign = (grossForeign * myShares) / splitBy;
+      const myTWD = Math.round((grossTWD * myShares) / splitBy);
+      const othersTWD = Math.max(0, grossTWD - myTWD);
+      const addedToMine = sp.addedToMine !== false;
+      const settled = Boolean(sp.settled);
+      return {
+        isSplit: true, grossForeign, grossTWD,
+        myForeign, myTWD, perForeign, perTWD,
+        othersTWD, splitBy, myShares, addedToMine, settled,
+        effectiveTWD: (isIncluded && addedToMine) ? myTWD : 0
+      };
+    };
+
+    let grandTotal = 0;
+    let grossTotal = 0;
+    let pendingCollect = 0;
+    let hasAnySplit = false;
+    list.forEach(e => {
+      const sp = calcSplitPdf(e);
+      if (sp.isSplit) hasAnySplit = true;
+      if (e.isIncluded !== false) {
+        grossTotal += sp.grossTWD;
+        grandTotal += sp.effectiveTWD;
+        if (sp.isSplit && !sp.settled && sp.othersTWD > 0) pendingCollect += sp.othersTWD;
+      }
+    });
+
     const headcount = getPaxCountTotal(t);
     const perPerson = headcount > 0 ? Math.round(grandTotal / headcount) : 0;
     const budgetTWD = Math.max(0, Number(t.expenseSettings?.budgetTWD) || 0);
 
     const byCat = EXPENSE_CATEGORIES.map(c => {
-      const amount = included.filter(e => (e.category || '其他') === c.name).reduce((s, e) => s + calcTWD(e), 0);
+      const amount = list
+        .filter(e => (e.category || '其他') === c.name)
+        .reduce((s, e) => s + calcSplitPdf(e).effectiveTWD, 0);
       const pct = grandTotal > 0 ? Math.round((amount / grandTotal) * 100) : 0;
       return { ...c, amount, pct };
     }).filter(c => c.amount > 0).sort((a, b) => b.amount - a.amount);
 
     const rowsHtml = list.map(exp => {
-      const twd = calcTWD(exp);
-      const foreign = calcForeign(exp);
+      const sp = calcSplitPdf(exp);
       const curr = exp.currency || 'TWD';
       const detailStr = (exp.details || []).filter(Boolean).map(d => {
         const lbl = typeof vm.getTypeLabel === 'function' ? vm.getTypeLabel(d.type) : (d.type || '單筆');
         return `${lbl} ${fmtCurrency(d.price || 0, curr)}×${getMult(d.type)}`;
       }).join('；');
+      const splitLine = sp.isSplit
+        ? `✂️ 整筆 ${fmtCurrency(sp.grossForeign, curr)}${curr !== 'TWD' ? ` (≈${fmtCurrency(sp.grossTWD, 'TWD')})` : ''} ÷ ${sp.splitBy}人 ＝ 每人 ${fmtCurrency(sp.perTWD, 'TWD')}（我占 ${sp.myShares} 份${sp.settled ? ' · 已收齊' : ''}）`
+        : '';
       const cleanMemo = nl2brClean(exp.memo);
+      const isDimmed = exp.isIncluded === false || (sp.isSplit && !sp.addedToMine);
 
       return `
-        <tr class="${exp.isIncluded === false ? 'exp-excl' : ''}">
+        <tr class="${isDimmed ? 'exp-excl' : ''}">
           <td class="nowrap"><strong>${esc(exp.category || '其他')}</strong></td>
           <td>
-            <div style="font-weight:800;">${esc(stripUrls(exp.name) || '未命名花費')}${exp.isIncluded === false ? ' <span class="code-outline">不計總計</span>' : ''}</div>
-            ${detailStr ? `<div class="kv-sub">${esc(detailStr)}</div>` : ''}
+            <div style="font-weight:800;">
+              ${esc(stripUrls(exp.name) || '未命名花費')}
+              ${exp.isIncluded === false ? ' <span class="code-outline">不計總計</span>' : ''}
+              ${(sp.isSplit && !sp.addedToMine) ? ' <span class="code-outline">尚未併入我</span>' : ''}
+            </div>
+            ${splitLine ? `<div class="kv-sub" style="color:#0369a1;">${esc(splitLine)}</div>` : (detailStr ? `<div class="kv-sub">${esc(detailStr)}</div>` : '')}
             ${cleanMemo ? `<div class="kv-sub">📝 ${cleanMemo}</div>` : ''}
           </td>
           <td class="tnum" style="text-align:right;white-space:nowrap;">
-            <strong>${esc(fmtCurrency(twd, 'TWD'))}</strong>
-            ${curr !== 'TWD' ? `<div class="kv-sub">${esc(fmtCurrency(foreign, curr))}</div>` : ''}
+            <strong>${esc(fmtCurrency(sp.isSplit ? sp.myTWD : sp.grossTWD, 'TWD'))}</strong>
+            ${curr !== 'TWD' ? `<div class="kv-sub">${esc(fmtCurrency(sp.isSplit ? sp.myForeign : sp.grossForeign, curr))}</div>` : ''}
           </td>
         </tr>
       `;
@@ -1857,11 +1919,13 @@
         <div class="exp-summary-card avoid-break">
           <div class="exp-sum-top">
             <div>
-              <div class="exp-sum-lbl">計入總計預估總花費 (TWD)</div>
+              <div class="exp-sum-lbl">${hasAnySplit ? '我的實際總支出 (TWD)' : '計入總計預估總花費 (TWD)'}</div>
               <div class="exp-sum-val tnum">${esc(fmtCurrency(grandTotal, 'TWD'))}</div>
             </div>
             <div class="exp-sum-right tnum">
-              ${headcount > 0 ? `<div>👥 ${headcount} 人均攤：<strong>${esc(fmtCurrency(perPerson, 'TWD'))} / 人</strong></div>` : ''}
+              ${hasAnySplit ? `<div>🧾 全部整筆原額：<strong>${esc(fmtCurrency(grossTotal, 'TWD'))}</strong></div>` : ''}
+              ${(hasAnySplit && pendingCollect > 0) ? `<div>💰 待向他人收回：<strong>${esc(fmtCurrency(pendingCollect, 'TWD'))}</strong></div>` : ''}
+              ${(!hasAnySplit && headcount > 0) ? `<div>👥 ${headcount} 人均攤：<strong>${esc(fmtCurrency(perPerson, 'TWD'))} / 人</strong></div>` : ''}
               ${budgetTWD > 0 ? `<div>🎯 預算上限 ${esc(fmtCurrency(budgetTWD, 'TWD'))}（已用 ${Math.round((grandTotal / budgetTWD) * 100)}%）</div>` : ''}
             </div>
           </div>
@@ -1884,7 +1948,7 @@
               <tr>
                 <th style="width:68px;">分類</th>
                 <th>項目與明細</th>
-                <th style="text-align:right;width:118px;">小計 (TWD)</th>
+                <th style="text-align:right;width:118px;">${hasAnySplit ? '我的支出 (TWD)' : '小計 (TWD)'}</th>
               </tr>
             </thead>
             <tbody>${rowsHtml}</tbody>
