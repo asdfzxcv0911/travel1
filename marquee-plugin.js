@@ -38,6 +38,7 @@
     enableSpot: true,          // 一般行程下一站預告
     enableShopping: true,      // 正在逛某店家時自動比對【購物】未買清單
     enableHotel: true,         // 入住日 / 退房日提醒
+    enableTransport: true,     // 租車取還 ＆ 新幹線/火車/客運/渡輪發車倒數
     enableNightPreview: true   // 晚間自動預告隔天 Day N 第一站
   };
 
@@ -403,6 +404,78 @@
                 actionLabel: '看憑證',
                 jump: () => { vm.currentView = '住宿'; }
               });
+            }
+          }
+        });
+      }
+
+      // ----------------------------------------------------------------------
+      // D2. 🚗 交通與租車模組：租車取還倒數（提醒加油）＆ 車票發車倒數
+      // ----------------------------------------------------------------------
+      if (cfg.enableTransport && Array.isArray(t.transports)) {
+        const transLead = Math.max(30, Number(cfg.bookedLeadMins) || 60);
+        t.transports.forEach((tr, idx) => {
+          if (!tr) return;
+          const refTxt = tr.bookingRef ? ` · 代號 ${tr.bookingRef}` : '';
+
+          if (tr.type === '🚗 租車') {
+            const comp = String(tr.rentalCompany || tr.name || '租車').trim();
+            const pickDate = parseYMD(tr.depDate);
+            const pickM = parseHHMM(tr.depTime);
+            if (pickDate && pickM !== null) {
+              const dt = new Date(pickDate.getFullYear(), pickDate.getMonth(), pickDate.getDate(), Math.floor(pickM / 60), pickM % 60);
+              const diff = Math.round((dt.getTime() - nowMs) / 60000);
+              if (diff >= -15 && diff <= transLead) {
+                alerts.push({
+                  id: `tr_pick_${tr.id || idx}`,
+                  level: diff <= 25 ? 'urgent' : 'warn',
+                  tag: '取車提醒',
+                  icon: '🚗',
+                  text: `${diff <= 0 ? '即將取車' : formatDiffHuman(diff)}：${comp}（${tr.depTime}${tr.branchName ? ` · ${tr.branchName}` : ''}${refTxt}），記得備妥駕照與譯本！`,
+                  actionLabel: '看憑證',
+                  jump: () => { vm.currentView = '交通'; }
+                });
+              }
+            }
+
+            const dropDate = parseYMD(tr.arrDate);
+            const dropM = parseHHMM(tr.arrTime);
+            if (dropDate && dropM !== null) {
+              const dt = new Date(dropDate.getFullYear(), dropDate.getMonth(), dropDate.getDate(), Math.floor(dropM / 60), dropM % 60);
+              const diff = Math.round((dt.getTime() - nowMs) / 60000);
+              if (diff >= -15 && diff <= transLead + 30) {
+                alerts.push({
+                  id: `tr_drop_${tr.id || idx}`,
+                  level: diff <= 30 ? 'urgent' : 'warn',
+                  tag: '還車提醒',
+                  icon: '⛽',
+                  text: `${diff <= 0 ? '即將還車' : formatDiffHuman(diff)}：${comp}（${tr.arrTime} 前還車${tr.arrLoc ? ` · ${tr.arrLoc}` : ''}），別忘了先加滿油並檢查車內物品！`,
+                  actionLabel: '看憑證',
+                  jump: () => { vm.currentView = '交通'; }
+                });
+              }
+            }
+          } else {
+            const rawDate = tr.depDate || (tr.dateRange ? String(tr.dateRange).split(/\s*(?:至|~|～|to)\s*/i)[0] : '');
+            const dObj = parseYMD(rawDate);
+            const depM = parseHHMM(tr.depTime);
+            if (dObj && depM !== null) {
+              const dt = new Date(dObj.getFullYear(), dObj.getMonth(), dObj.getDate(), Math.floor(depM / 60), depM % 60);
+              const diff = Math.round((dt.getTime() - nowMs) / 60000);
+              if (diff >= -10 && diff <= transLead) {
+                const icon = tr.type ? tr.type.split(' ')[0] : '🚄';
+                const route = (tr.depLoc && tr.arrLoc) ? ` (${tr.depLoc}➔${tr.arrLoc})` : '';
+                const seat = tr.orderNo ? ` · 座位 ${tr.orderNo}` : '';
+                alerts.push({
+                  id: `tr_dep_${tr.id || idx}`,
+                  level: diff <= 20 ? 'urgent' : 'warn',
+                  tag: '發車倒數',
+                  icon,
+                  text: `${diff <= 0 ? '即將發車' : formatDiffHuman(diff)}：${tr.name || '交通車次'} ${tr.depTime}${route}${seat}${refTxt}`,
+                  actionLabel: '看車票',
+                  jump: () => { vm.currentView = '交通'; }
+                });
+              }
             }
           }
         });
@@ -1451,7 +1524,8 @@
               <label class="smp-chk-item"><input type="checkbox" data-scfg="enableSpot" ${cfg.enableSpot ? 'checked' : ''} /><span>📍 一般下一站</span></label>
               <label class="smp-chk-item"><input type="checkbox" data-scfg="enableShopping" ${cfg.enableShopping ? 'checked' : ''} /><span>🛍️ 逛街防漏買提醒</span></label>
               <label class="smp-chk-item"><input type="checkbox" data-scfg="enableHotel" ${cfg.enableHotel ? 'checked' : ''} /><span>🏨 入住與退房提醒</span></label>
-              <label class="smp-chk-item smp-span2"><input type="checkbox" data-scfg="enableNightPreview" ${cfg.enableNightPreview ? 'checked' : ''} /><span>🌙 晚間自動預告明日第一站與退房</span></label>
+              <label class="smp-chk-item"><input type="checkbox" data-scfg="enableTransport" ${cfg.enableTransport ? 'checked' : ''} /><span>🚗 租車取還/車票發車</span></label>
+              <label class="smp-chk-item"><input type="checkbox" data-scfg="enableNightPreview" ${cfg.enableNightPreview ? 'checked' : ''} /><span>🌙 晚間明日預告</span></label>
             </div>
           </div>
         `;
@@ -1730,6 +1804,7 @@
           vm.tripData?.itinerary,
           vm.tripData?.flights,
           vm.tripData?.accommodations,
+          vm.tripData?.transports,
           vm.tripData?.luggage,
           vm.tripData?.shoppingList,
           vm.tripData?.emergencyInfo?.qrImages
