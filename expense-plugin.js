@@ -404,6 +404,83 @@
     return lines.join('\n');
   }
 
+  /**
+   * 🎟️ 跨模組連動：掃描【行程】中填寫過門票票價、但尚未匯入【花費】的景點門票
+   */
+  function mapTicketLabelToPaxType(label) {
+    const s = String(label || '').trim();
+    if (!s) return 'single';
+    if (/全票|成人|大人|一般/.test(s)) return getMult('adult') > 0 ? 'adult' : 'single';
+    if (/長者|敬老|高齡|銀髮/.test(s)) return getMult('elder') > 0 ? 'elder' : 'single';
+    if (/兒童|小孩|國小|學童|半票/.test(s)) return getMult('child') > 0 ? 'child' : 'single';
+    if (/幼兒|幼童/.test(s)) return getMult('toddler') > 0 ? 'toddler' : 'single';
+    if (/嬰兒/.test(s)) return getMult('infant') > 0 ? 'infant' : 'single';
+    return 'single';
+  }
+
+  function collectPendingItineraryTickets() {
+    const td = state.vm?.tripData;
+    const itinerary = Array.isArray(td?.itinerary) ? td.itinerary : [];
+    const expenses = Array.isArray(td?.expenses) ? td.expenses : [];
+    const existingKeys = new Set(expenses.map(e => e?.ticketSourceKey).filter(Boolean));
+    const pending = [];
+
+    itinerary.forEach((day, dIdx) => {
+      const items = Array.isArray(day?.items) ? day.items : [];
+      items.forEach((item, iIdx) => {
+        if (!item || !Array.isArray(item.tickets) || item.tickets.length === 0) return;
+        const validTickets = item.tickets.filter(tk => tk && Number(tk.price) > 0);
+        if (validTickets.length === 0) return;
+
+        const sourceKey = `itin_tk_${dIdx}_${item.id || (item.activity || iIdx)}`;
+        if (existingKeys.has(sourceKey)) return;
+
+        pending.push({
+          sourceKey,
+          dayNum: dIdx + 1,
+          activity: String(item.activity || '景點門票').trim(),
+          tickets: validTickets
+        });
+      });
+    });
+
+    return pending;
+  }
+
+  function importItineraryTicketsToExpenses() {
+    const vm = state.vm;
+    if (!vm?.isEditor || !vm.tripData) return 0;
+    const pending = collectPendingItineraryTickets();
+    if (pending.length === 0) return 0;
+
+    if (!Array.isArray(vm.tripData.expenses)) vm.tripData.expenses = [];
+    const curr = detectCurrencyByDest(vm.tripData.destination);
+    const rate = curr === 'TWD' ? 1 : (Number(getRatesMap()[curr]) || 1);
+
+    pending.forEach(entry => {
+      const details = entry.tickets.map(tk => ({
+        id: genId('dt_'),
+        type: mapTicketLabelToPaxType(tk.type),
+        price: Number(tk.price) || 0
+      }));
+      const memoDesc = entry.tickets.map(tk => `${tk.type || '票價'} $${tk.price}`).join('、');
+      vm.tripData.expenses.push({
+        id: genId('exp_'),
+        ticketSourceKey: entry.sourceKey,
+        isLocked: true,
+        isIncluded: true,
+        category: '門票',
+        name: `${entry.activity} 門票`,
+        memo: `由 Day ${entry.dayNum} 行程門票匯入（${memoDesc}）`,
+        currency: curr,
+        exchangeRate: rate,
+        details
+      });
+    });
+
+    return pending.length;
+  }
+
   // ==========================================================================
   // 3. 獨立樣式注入（#sep-inline-stage 與 #sep-overlay-root 專屬命名空間）
   // ==========================================================================
@@ -2002,7 +2079,18 @@
         `
         : '';
 
-      // 頂部視圖切換與操作鈕
+      const pendingTickets = vm.isEditor ? collectPendingItineraryTickets() : [];
+      const pendingTicketsBannerHtml = pendingTickets.length > 0
+        ? `
+          <div class="sep-pending-banner" style="background:#fdf2f8;border-color:#fbcfe8;color:#9d174d;">
+            <span>🎟️ 行程中有 ${pendingTickets.length} 筆景點門票尚未入帳</span>
+            <button type="button" class="sep-btn-add" style="height:25px;padding:0 10px;font-size:11px;background:linear-gradient(135deg,#ec4899,#db2777);" data-act="import-itin-tickets">
+              💸 一鍵匯入
+            </button>
+          </div>
+        `
+        : '';
+
       const viewToggleHtml = sum.all.length > 0
         ? `
           <div class="sep-seg-toggle">
@@ -2093,6 +2181,7 @@
         </div>
 
         ${catStripHtml}
+        ${pendingTicketsBannerHtml}
         ${pendingAddBannerHtml}
         ${contentHtml}
       `);
@@ -2701,6 +2790,12 @@
       copyText(buildLineSummaryText(sum)).then(ok => {
         if (ok) showToast('📋 已複製花費總結，可直接貼到 LINE！');
       });
+    } else if (act === 'import-itin-tickets' && vm.isEditor) {
+      const count = importItineraryTicketsToExpenses();
+      if (count > 0) {
+        scheduleRender(true);
+        showToast(`🎟️ 已將 ${count} 筆行程門票匯入【花費】門票分類！`);
+      }
     } else if (act === 'open-add') {
       openEditModal(null, false);
     } else if (act === 'open-edit') {
@@ -2855,6 +2950,9 @@
       vm.$watch(() => vm.tripData, () => scheduleRender(false), { flush: 'post' });
       vm.$watch(() => vm.tripData?.expenses, () => scheduleRender(false), { deep: true, flush: 'post' });
       vm.$watch(() => vm.tripData?.expenseSettings, () => scheduleRender(false), { deep: true, flush: 'post' });
+      vm.$watch(() => vm.tripData?.itinerary, () => {
+        if (vm.currentView === '花費') scheduleRender(false);
+      }, { deep: true, flush: 'post' });
       vm.$watch(() => vm.availableRates, () => scheduleRender(false), { deep: true, flush: 'post' });
     } else {
       setInterval(() => {
