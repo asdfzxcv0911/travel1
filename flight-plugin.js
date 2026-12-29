@@ -2570,8 +2570,9 @@
     const vm = state.vm;
     if (!vm) return;
 
-    // 點擊背景關閉目前開啟的彈窗
+    // 點擊背景關閉目前開啟的彈窗（方案 2 防呆：編輯分組標籤時禁止點擊黑背景誤關）
     if (e.target && e.target.getAttribute && e.target.getAttribute('data-act') === 'close-backdrop') {
+      if (state.tagModalIdx !== null) return;
       closeAllModals();
       return;
     }
