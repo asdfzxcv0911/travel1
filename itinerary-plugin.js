@@ -5128,28 +5128,25 @@
     const vm = state.vm;
     const td = vm?.tripData || {};
     const itinerary = Array.isArray(td.itinerary) ? td.itinerary : [];
-    const lines = [`🗓️ ${td.tripName || '旅遊行程'}（簡略行程表）`, ''];
+    const lines = [`${td.tripName || '旅遊行程'}`, ''];
 
     itinerary.forEach((day, idx) => {
       const items = getBriefDayItems(day);
       const shortDate = formatBriefShortDate(day?.dateStr || '');
       lines.push(`【Day ${idx + 1}${shortDate ? ` · ${shortDate}` : ''}】`);
       if (items.length === 0) {
-        lines.push('  （無重點行程）');
+        lines.push('（無重點行程）');
       } else {
         items.forEach(it => {
-          const cat = it.category && it.category !== '🔵' ? it.category : '📍';
-          const pfx = String(it.prefixTag || '').trim();
-          const pfxTxt = pfx ? `【${pfx}】` : '';
-          const star = it.isImportant ? '⭐' : '';
-          const bk = it.bookedInfo && it.bookedInfo !== false ? ` [✅${it.bookedInfo}]` : '';
-          lines.push(`  • ${it.startTime || '--:--'} ${cat} ${pfxTxt}${star}${it.activity || '未命名行程'}${bk}`);
+          const timeStr = it.startTime || '--:--';
+          const actStr = String(it.activity || '未命名行程').trim();
+          lines.push(`${timeStr} ${actStr}`);
         });
       }
       if (state.briefShowHotel && typeof vm.getHotelsForDay === 'function') {
         const hotels = vm.getHotelsForDay(idx + 1) || [];
         const hNames = hotels.map(h => h?.name).filter(Boolean).join('、');
-        if (hNames) lines.push(`  🏨 宿：${hNames}`);
+        if (hNames) lines.push(`宿：${hNames}`);
       }
       lines.push('');
     });
