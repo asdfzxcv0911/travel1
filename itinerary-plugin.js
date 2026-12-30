@@ -235,9 +235,14 @@
 
   function formatBriefShortDate(dateStr) {
     if (!dateStr) return '';
-    const m = String(dateStr).match(/(\d{1,2})\/(\d{1,2})/);
-    const wk = String(dateStr).match(/星期([日一二三四五六])/);
-    const md = m ? `${m[1].padStart(2, '0')}/${m[2].padStart(2, '0')}` : String(dateStr).split(' ')[0];
+    const str = String(dateStr).trim();
+    // 優先匹配 4 碼年份後的月/日（修正 2027/01/23 誤抓成 27/01 的問題）
+    const ymd = str.match(/\d{4}[\/\-](\d{1,2})[\/\-](\d{1,2})/);
+    const mdMatch = ymd || str.match(/(?:^|[^\d])(\d{1,2})[\/\-](\d{1,2})(?!\d)/);
+    const wk = str.match(/(?:星期|週|周)([日一二三四五六])/) || str.match(/[（(]([日一二三四五六])[）)]/);
+    const md = mdMatch
+      ? `${mdMatch[1].padStart(2, '0')}/${mdMatch[2].padStart(2, '0')}`
+      : str.split(' ')[0];
     return wk ? `${md} (${wk[1]})` : md;
   }
 
@@ -2985,12 +2990,12 @@
 
       .sip-brief-copy-btn {
         height: 30px;
-        padding: 0 11px;
+        padding: 0 10px;
         border: none;
         border-radius: 10px;
         background: #fde047;
         color: #0f172a;
-        font-size: 11.5px;
+        font-size: 11px;
         font-weight: 900;
         cursor: pointer;
         white-space: nowrap;
@@ -2998,6 +3003,23 @@
         box-shadow: 0 2px 8px rgba(15, 23, 42, 0.18);
       }
       .sip-brief-copy-btn:hover { background: #fef08a; }
+      .sip-brief-img-btn {
+        height: 30px;
+        padding: 0 10px;
+        border: 1px solid rgba(255, 255, 255, 0.36);
+        border-radius: 10px;
+        background: #10b981;
+        color: #ffffff;
+        font-size: 11px;
+        font-weight: 900;
+        cursor: pointer;
+        white-space: nowrap;
+        flex-shrink: 0;
+        box-shadow: 0 2px 8px rgba(15, 23, 42, 0.18);
+      }
+      .sip-brief-img-btn:hover { background: #059669; }
+      #sip-overlay-root button.sip-brief-img-btn { background-color: #10b981; }
+      #sip-overlay-root button.sip-brief-copy-btn { background-color: #fde047; }
 
       .sip-brief-bar {
         background: #ffffff;
@@ -5154,6 +5176,398 @@
     return lines.join('\n').trim();
   }
 
+  /**
+   * 繪製圓角矩形（支援單一半徑或四角獨立半徑，100% 相容各版本 Safari / Chrome）
+   */
+  function drawCanvasRoundRect(ctx, x, y, w, h, r) {
+    const rad = typeof r === 'number'
+      ? { tl: r, tr: r, br: r, bl: r }
+      : { tl: r.tl || 0, tr: r.tr || 0, br: r.br || 0, bl: r.bl || 0 };
+    ctx.beginPath();
+    ctx.moveTo(x + rad.tl, y);
+    ctx.lineTo(x + w - rad.tr, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + rad.tr);
+    ctx.lineTo(x + w, y + h - rad.br);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - rad.br, y + h);
+    ctx.lineTo(x + rad.bl, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - rad.bl);
+    ctx.lineTo(x, y + rad.tl);
+    ctx.quadraticCurveTo(x, y, x + rad.tl, y);
+    ctx.closePath();
+  }
+
+  /**
+   * 自動折行量測（支援中日韓字元與英文單字，並支援第 1 行左側保留微標籤寬度）
+   */
+  function wrapCanvasLines(ctx, text, maxWidth, firstLineOffset = 0) {
+    const str = String(text || '').trim();
+    if (!str) return [''];
+    const chars = Array.from(str);
+    const lines = [];
+    let current = '';
+    let limit = Math.max(40, maxWidth - firstLineOffset);
+
+    for (let i = 0; i < chars.length; i++) {
+      const test = current + chars[i];
+      if (current && ctx.measureText(test).width > limit) {
+        lines.push(current);
+        current = chars[i];
+        limit = Math.max(40, maxWidth);
+      } else {
+        current = test;
+      }
+    }
+    if (current) lines.push(current);
+    return lines;
+  }
+
+  /**
+   * 🖼️ 一鍵將【行程簡表總覽】繪製為高清長版 JPG 圖片並直接下載
+   * （純原生 Canvas 2D，離線可用、零 CORS 風險、自動依總高控管 iOS 安全畫布像素上限）
+   */
+  function exportBriefItineraryJpg() {
+    const vm = state.vm;
+    const td = vm?.tripData || {};
+    const itinerary = Array.isArray(td.itinerary) ? td.itinerary : [];
+    if (itinerary.length === 0) {
+      showToast('⚠️ 目前沒有行程天數可以匯出圖片');
+      return;
+    }
+
+    try {
+      const FONT_STACK = '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang TC", "Microsoft JhengHei", "Noto Sans TC", sans-serif';
+      const W = 760;
+      const PAD_X = 28;
+      const CARD_W = W - PAD_X * 2;
+      const CARD_PAD_X = 22;
+      const TIME_W = 86;
+      const TEXT_X_REL = CARD_PAD_X + TIME_W;
+      const ROW_LINE_H = 30;
+      const ROW_PAD_Y = 14;
+      const DAY_HEAD_H = 54;
+      const HOTEL_H = 44;
+      const DAY_GAP = 18;
+
+      const tripName = String(td.tripName || '旅遊行程').trim();
+      const destStr = String(td.destination || '').trim();
+      const dateRangeStr = formatCompactDateRange(td.startDate, td.endDate);
+      const filterLabelMap = {
+        key: '✨ 重點精選',
+        strict: '⭐ 僅重要/預約',
+        allNoTransit: '📍 全部行程(去交通)'
+      };
+      const filterLabel = filterLabelMap[state.briefFilter] || '✨ 重點精選';
+
+      // 使用暫存量測畫布計算精準文字折行高度（第 1 輪：Layout Pass）
+      const mCanvas = document.createElement('canvas');
+      const mCtx = mCanvas.getContext('2d');
+
+      mCtx.font = `900 32px ${FONT_STACK}`;
+      const titleLines = wrapCanvasLines(mCtx, tripName, CARD_W - 48, 0);
+      const metaSubText = [
+        destStr ? `📍 ${destStr}` : '',
+        dateRangeStr ? `📅 ${dateRangeStr} (${itinerary.length}天)` : `📅 共 ${itinerary.length} 天`,
+        filterLabel
+      ].filter(Boolean).join('   ·   ');
+      mCtx.font = `700 17px ${FONT_STACK}`;
+      const subLines = wrapCanvasLines(mCtx, metaSubText, CARD_W - 48, 0);
+      const HERO_H = 44 + titleLines.length * 42 + 12 + subLines.length * 25 + 24;
+
+      const dayLayouts = itinerary.map((day, idx) => {
+        const dayColor = day?.themeColor || td.themeColor || '#0ea5e9';
+        const pal = buildDayPalette(dayColor);
+        const shortDate = formatBriefShortDate(day?.dateStr || '');
+        const items = getBriefDayItems(day);
+        const hotels = (state.briefShowHotel && typeof vm.getHotelsForDay === 'function')
+          ? (vm.getHotelsForDay(idx + 1) || [])
+          : [];
+        const hotelNames = hotels.map(h => h?.name).filter(Boolean).join('、');
+
+        const rows = items.map(it => {
+          const timeStr = String(it.startTime || '--:--').trim();
+          const prefixTag = String(it.prefixTag || '').trim();
+          const isImp = Boolean(it.isImportant);
+          const hasBooked = Boolean(it.bookedInfo && it.bookedInfo !== false);
+          const bookedW = hasBooked ? 78 : 0;
+          const availTextW = CARD_W - TEXT_X_REL - CARD_PAD_X - bookedW - (hasBooked ? 10 : 0);
+
+          let tagW = 0;
+          let tagTone = null;
+          if (prefixTag) {
+            mCtx.font = `900 15px ${FONT_STACK}`;
+            tagW = Math.ceil(mCtx.measureText(prefixTag).width) + 18;
+            tagTone = getPrefixTagTone(prefixTag);
+          }
+
+          const titleStr = `${isImp ? '⭐ ' : ''}${String(it.activity || '未命名行程').trim()}`;
+          mCtx.font = `800 20px ${FONT_STACK}`;
+          const lines = wrapCanvasLines(mCtx, titleStr, availTextW, tagW > 0 ? tagW + 8 : 0);
+          const rowH = Math.max(54, lines.length * ROW_LINE_H + ROW_PAD_Y * 2);
+
+          return {
+            timeStr,
+            prefixTag,
+            tagW,
+            tagTone,
+            isImp,
+            hasBooked,
+            lines,
+            rowH
+          };
+        });
+
+        const listH = rows.length > 0
+          ? rows.reduce((sum, r) => sum + r.rowH, 0) + 8
+          : 56;
+        const cardH = DAY_HEAD_H + listH + (hotelNames ? HOTEL_H : 0);
+
+        return {
+          dayNum: idx + 1,
+          shortDate,
+          pal,
+          rows,
+          hotelNames,
+          cardH
+        };
+      });
+
+      const FOOTER_H = 54;
+      const TOTAL_H = 26 + HERO_H + 20 + dayLayouts.reduce((s, d) => s + d.cardH + DAY_GAP, 0) + FOOTER_H;
+
+      // 自動控管 iOS Safari 畫布上限（總像素 <= 1400 萬且單邊 <= 15500px，預設 2x 高清）
+      const maxDprByArea = Math.sqrt(14000000 / (W * TOTAL_H));
+      const maxDprByH = 15500 / TOTAL_H;
+      const dpr = Math.max(1, Math.min(2, maxDprByArea, maxDprByH));
+
+      // 第 2 輪：實際繪製高清長圖
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(W * dpr);
+      canvas.height = Math.round(TOTAL_H * dpr);
+      const ctx = canvas.getContext('2d', { alpha: false });
+      ctx.scale(dpr, dpr);
+      ctx.textBaseline = 'middle';
+
+      // 全底色（JPG 無透明通道，鋪設清爽淺灰底）
+      ctx.fillStyle = '#f1f5f9';
+      ctx.fillRect(0, 0, W, TOTAL_H);
+
+      // 1. 頂部標題漸層卡片
+      let curY = 26;
+      const heroPal = buildDayPalette(td.themeColor || '#0284c7');
+      const heroGrad = ctx.createLinearGradient(PAD_X, curY, PAD_X + CARD_W, curY + HERO_H);
+      heroGrad.addColorStop(0, '#0f172a');
+      heroGrad.addColorStop(0.55, heroPal.fallbackBg);
+      heroGrad.addColorStop(1, '#0284c7');
+      drawCanvasRoundRect(ctx, PAD_X, curY, CARD_W, HERO_H, 22);
+      ctx.fillStyle = heroGrad;
+      ctx.fill();
+
+      // 頂部標題文字
+      ctx.fillStyle = '#ffffff';
+      ctx.font = `900 32px ${FONT_STACK}`;
+      let hy = curY + 42;
+      titleLines.forEach(line => {
+        ctx.fillText(line, PAD_X + 26, hy);
+        hy += 42;
+      });
+      hy += 8;
+      ctx.fillStyle = 'rgba(224, 242, 254, 0.95)';
+      ctx.font = `700 17px ${FONT_STACK}`;
+      subLines.forEach(line => {
+        ctx.fillText(line, PAD_X + 26, hy);
+        hy += 25;
+      });
+
+      curY += HERO_H + 20;
+
+      // 2. 逐日繪製卡片
+      dayLayouts.forEach(d => {
+        const cardX = PAD_X;
+        const cardY = curY;
+
+        // 白色圓角外卡
+        drawCanvasRoundRect(ctx, cardX, cardY, CARD_W, d.cardH, 18);
+        ctx.fillStyle = '#ffffff';
+        ctx.fill();
+        ctx.strokeStyle = '#cbd5e1';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+
+        // 日頭彩色柔和條
+        drawCanvasRoundRect(ctx, cardX, cardY, CARD_W, DAY_HEAD_H, { tl: 18, tr: 18, br: 0, bl: 0 });
+        ctx.fillStyle = d.pal.pillBg;
+        ctx.fill();
+        ctx.beginPath();
+        ctx.moveTo(cardX, cardY + DAY_HEAD_H);
+        ctx.lineTo(cardX + CARD_W, cardY + DAY_HEAD_H);
+        ctx.strokeStyle = d.pal.pillBorder;
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+
+        // Day N 膠囊徽章
+        const badgeText = `Day ${d.dayNum}`;
+        ctx.font = `900 18px ${FONT_STACK}`;
+        const badgeW = Math.ceil(ctx.measureText(badgeText).width) + 24;
+        drawCanvasRoundRect(ctx, cardX + 18, cardY + 11, badgeW, 32, 9);
+        ctx.fillStyle = d.pal.textAccent;
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText(badgeText, cardX + 30, cardY + 27.5);
+
+        // 正確的日期（例：01/23 (六)）
+        ctx.fillStyle = '#0f172a';
+        ctx.font = `900 20px ${FONT_STACK}`;
+        ctx.fillText(d.shortDate || '', cardX + 18 + badgeW + 12, cardY + 27.5);
+
+        // 右側站數小字
+        const cntLabel = `${d.rows.length} 項`;
+        ctx.font = `800 15px ${FONT_STACK}`;
+        ctx.fillStyle = d.pal.textAccent;
+        const cntW = ctx.measureText(cntLabel).width;
+        ctx.fillText(cntLabel, cardX + CARD_W - 20 - cntW, cardY + 27.5);
+
+        // 每日行程明細列
+        let rowY = cardY + DAY_HEAD_H + 4;
+        if (d.rows.length === 0) {
+          ctx.fillStyle = '#94a3b8';
+          ctx.font = `700 17px ${FONT_STACK}`;
+          ctx.fillText('（當日無重點行程）', cardX + CARD_PAD_X, rowY + 26);
+          rowY += 52;
+        } else {
+          d.rows.forEach((r, rIdx) => {
+            if (rIdx > 0) {
+              ctx.beginPath();
+              ctx.moveTo(cardX + CARD_PAD_X, rowY);
+              ctx.lineTo(cardX + CARD_W - CARD_PAD_X, rowY);
+              ctx.strokeStyle = '#f1f5f9';
+              ctx.lineWidth = 1.2;
+              ctx.stroke();
+            }
+
+            const firstLineY = rowY + ROW_PAD_Y + ROW_LINE_H / 2;
+
+            // 時間欄
+            ctx.fillStyle = d.pal.textAccent;
+            ctx.font = `900 19px ${FONT_STACK}`;
+            ctx.fillText(r.timeStr, cardX + CARD_PAD_X, firstLineY);
+
+            // 前置彩色微標籤（若有）
+            let line1X = cardX + TEXT_X_REL;
+            if (r.prefixTag && r.tagTone) {
+              drawCanvasRoundRect(ctx, line1X, firstLineY - 12, r.tagW, 24, 6);
+              ctx.fillStyle = r.tagTone.bg;
+              ctx.fill();
+              ctx.strokeStyle = r.tagTone.border;
+              ctx.lineWidth = 1;
+              ctx.stroke();
+              ctx.fillStyle = r.tagTone.text;
+              ctx.font = `900 15px ${FONT_STACK}`;
+              ctx.fillText(r.prefixTag, line1X + 9, firstLineY + 0.5);
+              line1X += r.tagW + 8;
+            }
+
+            // 景點名稱（自動完整折行）
+            ctx.fillStyle = r.isImp ? '#e11d48' : '#0f172a';
+            ctx.font = `800 20px ${FONT_STACK}`;
+            r.lines.forEach((ln, lIdx) => {
+              const lx = lIdx === 0 ? line1X : (cardX + TEXT_X_REL);
+              const ly = firstLineY + lIdx * ROW_LINE_H;
+              ctx.fillText(ln, lx, ly);
+            });
+
+            // 右側「✅ 預約」小徽章
+            if (r.hasBooked) {
+              const bW = 72;
+              const bX = cardX + CARD_W - CARD_PAD_X - bW;
+              drawCanvasRoundRect(ctx, bX, firstLineY - 13, bW, 26, 7);
+              ctx.fillStyle = '#ecfdf5';
+              ctx.fill();
+              ctx.strokeStyle = '#a7f3d0';
+              ctx.lineWidth = 1;
+              ctx.stroke();
+              ctx.fillStyle = '#047857';
+              ctx.font = `900 14px ${FONT_STACK}`;
+              ctx.fillText('✅ 預約', bX + 10, firstLineY + 0.5);
+            }
+
+            rowY += r.rowH;
+          });
+        }
+
+        // 當晚住宿底欄
+        if (d.hotelNames) {
+          const hyTop = cardY + d.cardH - HOTEL_H;
+          drawCanvasRoundRect(ctx, cardX, hyTop, CARD_W, HOTEL_H, { tl: 0, tr: 0, br: 18, bl: 18 });
+          ctx.fillStyle = '#f8fafc';
+          ctx.fill();
+          ctx.beginPath();
+          ctx.moveTo(cardX, hyTop);
+          ctx.lineTo(cardX + CARD_W, hyTop);
+          ctx.strokeStyle = '#e2e8f0';
+          ctx.lineWidth = 1;
+          ctx.stroke();
+
+          ctx.fillStyle = '#4338ca';
+          ctx.font = `800 16px ${FONT_STACK}`;
+          const maxHotelW = CARD_W - CARD_PAD_X * 2;
+          let hStr = `🏨 宿：${d.hotelNames}`;
+          while (hStr.length > 6 && ctx.measureText(hStr).width > maxHotelW) {
+            hStr = hStr.slice(0, -2) + '…';
+          }
+          ctx.fillText(hStr, cardX + CARD_PAD_X, hyTop + HOTEL_H / 2 + 0.5);
+        }
+
+        curY += d.cardH + DAY_GAP;
+      });
+
+      // 3. 底部頁尾資訊
+      const footText = `${tripName} · 行程簡表總覽`;
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = `700 14px ${FONT_STACK}`;
+      const fw = ctx.measureText(footText).width;
+      ctx.fillText(footText, (W - fw) / 2, curY + 22);
+
+      // 4. 轉成 JPG 並觸發下載
+      const safeName = tripName.replace(/[\\/:*?"<>|]/g, '_').slice(0, 40) || '旅遊行程';
+      const fileName = `${safeName}_行程簡表.jpg`;
+
+      const triggerDownload = (href, revokeAfter = false) => {
+        const a = document.createElement('a');
+        a.href = href;
+        a.download = fileName;
+        a.style.display = 'none';
+        document.body.appendChild(a);
+        a.click();
+        setTimeout(() => {
+          a.remove();
+          if (revokeAfter) {
+            try { URL.revokeObjectURL(href); } catch (e) {}
+          }
+        }, 1200);
+        showToast(`🖼️ 已產出並下載長圖：${fileName}`);
+      };
+
+      if (typeof canvas.toBlob === 'function') {
+        canvas.toBlob((blob) => {
+          if (blob) {
+            triggerDownload(URL.createObjectURL(blob), true);
+          } else {
+            triggerDownload(canvas.toDataURL('image/jpeg', 0.92), false);
+          }
+          canvas.width = 0;
+          canvas.height = 0;
+        }, 'image/jpeg', 0.92);
+      } else {
+        triggerDownload(canvas.toDataURL('image/jpeg', 0.92), false);
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+    } catch (err) {
+      console.error('[itinerary-plugin] exportBriefItineraryJpg error:', err);
+      showToast('⚠️ 產生簡表長圖失敗，請稍後再試');
+    }
+  }
+
   function openBriefItineraryModal() {
     const vm = state.vm;
     if (!vm || vm.appState !== 'TRIP') return;
@@ -5237,7 +5651,8 @@
         <h3 class="sip-modal-title">🗓️ 行程簡表總覽</h3>
         <div style="font-size:10.5px;font-weight:700;color:#bae6fd;margin-top:2px;">已略去交通移動 · 點任一天立即跳轉</div>
       </div>
-      <div style="display:flex;align-items:center;gap:7px;flex-shrink:0;">
+      <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
+        <button type="button" class="sip-brief-img-btn" data-act="brief-export-jpg" title="一鍵產出高畫質長版 JPG 圖片並下載">🖼️ 存長圖</button>
         <button type="button" class="sip-brief-copy-btn" data-act="brief-copy" title="一鍵複製純文字簡表貼 LINE">📋 複製</button>
         <button type="button" class="sip-modal-close" data-act="close-modal">✕</button>
       </div>
@@ -6026,6 +6441,8 @@
       copyText(buildBriefCopyText()).then(ok => {
         if (ok) showToast('📋 已複製行程簡表，可直接貼到 LINE！');
       });
+    } else if (act === 'brief-export-jpg') {
+      exportBriefItineraryJpg();
     } else if (act === 'brief-jump-day') {
       if (!isNaN(dayIdx)) {
         closeModal();
