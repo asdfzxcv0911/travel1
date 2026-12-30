@@ -6484,5 +6484,101 @@
   <script src="./pdf-plugin.js?v=6"></script>
   <script src="./wallet-plugin.js?v=6"></script>
   <script src="./marquee-plugin.js?v=4"></script>
+✈️ 離線快取引擎（Service Worker）設定引導
+
+只要完成下面 2 個超簡單步驟，您的旅遊網站就會升級成「飛航模式也能秒開」的完整離線 App！
+
+🛠️ 步驟 1：上傳 sw.js 到專案最外層
+
+下載剛為您產生的 sw.js。
+
+上傳到您 GitHub 專案的 最外層根目錄，確保它跟 index.html、manifest.json 放在同一層（不要放進任何子資料夾）：
+
+您的 GitHub 專案根目錄/
+├── index.html
+├── manifest.json
+├── sw.js               👈 放在這裡！
+├── itinerary-plugin.js
+├── wallet-plugin.js
+├── expense-plugin.js
+└── ...其他外掛
+
+
+⚠️ 為什麼不能放子資料夾？ 瀏覽器安全規定 Service Worker 只能保護「自己所在資料夾及底下的檔案」，所以放根目錄才能把 index.html 和所有外掛一次全部保護起來。
+
+🛠️ 步驟 2：在 index.html 貼上啟動程式碼（只加一段、不改舊程式）
+
+打開您的 index.html，捲到最底部找到 </body> 標籤，在 </body> 正上方 貼上這一段程式碼並儲存上傳：
+
+<!-- ✈️ 啟動 PWA 離線快取引擎 (sw.js) ＋ 斷網輕提示 -->
+<script>
+  (function () {
+    if (!('serviceWorker' in navigator)) return;
+    window.addEventListener('load', function () {
+      navigator.serviceWorker.register('./sw.js', { scope: './' })
+        .then(function (reg) {
+          // 每次開啟 App 時背景檢查 sw.js 是否有新版
+          reg.update().catch(function () {});
+        })
+        .catch(function (err) {
+          console.warn('[PWA] Service Worker 註冊略過：', err);
+        });
+    });
+
+    // 貼心離線狀態輕提示條（斷網時溫和提醒，恢復連線自動消失）
+    function updateOfflineBanner() {
+      var id = 'pwa-offline-banner';
+      var el = document.getElementById(id);
+      if (!navigator.onLine) {
+        if (!el) {
+          el = document.createElement('div');
+          el.id = id;
+          el.style.cssText = 'position:fixed;left:50%;bottom:74px;transform:translateX(-50%);z-index:990;background:rgba(15,23,42,0.92);color:#fef08a;padding:7px 14px;border-radius:999px;font-size:12px;font-weight:800;box-shadow:0 8px 20px rgba(0,0,0,0.28);pointer-events:none;white-space:nowrap;';
+          el.textContent = '✈️ 目前為離線模式（已載入本機快取）';
+          document.body.appendChild(el);
+        }
+      } else if (el) {
+        el.remove();
+      }
+    }
+    window.addEventListener('online', updateOfflineBanner);
+    window.addEventListener('offline', updateOfflineBanner);
+  })();
+</script>
+
+
+✅ 步驟 3：2 分鐘驗證「真的可以飛航模式開啟！」
+
+上傳完 sw.js 與更新後的 index.html 後，等 GitHub Pages 部署完成（約 1～2 分鐘），照這兩步測試：
+
+1. 💻 電腦版快速確認（確認引擎有亮綠燈）
+
+用 Chrome 開啟您的旅遊網址，按 Ctrl + Shift + R 重整一次。
+
+按鍵盤 F12 打開開發者工具 ➔ 點上方 Application（應用程式） ➔ 左側點 Service Workers。
+
+看到 sw.js 旁邊亮起綠色圓點 activated and is running，就代表離線引擎已經正式上線運作囉！
+
+2. 📱 手機「真・飛航模式」實戰測試
+
+出國前連網暖機一次：用手機開啟您加入桌面的旅遊 App，點進您這趟行程，順手點開一次左下角的 🎫 票夾 與 🗺️ 路線圖（有看過的 QR Code 跟 4K 路線圖會立刻被存進手機離線圖庫）。
+
+開啟飛航模式：把手機切到 ✈️ 飛航模式（關閉 Wi-Fi 與行動網路）。
+
+徹底滑掉 App 再重開：把 App 從背景滑掉關閉，再點一次手機桌面圖示打開！
+
+您會發現整個畫面、所有外掛、票夾 QR 與 4K 路線圖依然能順利開啟，底部還會跳出 ✈️ 目前為離線模式 提示！
+
+💡 常見疑問與後續小提醒
+
+Q1：以後我修改外掛（例如 itinerary-plugin.js）上傳 GitHub，會不會卡住舊版？
+
+不會！ 這支 sw.js 對所有網頁和外掛都採用 「網路優先（Network-First）」。只要手機有連網，每次打開都會先抓 GitHub 最新版並自動覆蓋舊快取；只有在斷網或訊號超慢（超過 4.5 秒）時才會切回離線快取。
+
+Q2：如果實測飛航模式時，發現「外框跟外掛都有出來，但裡面的行程文字變空白」怎麼辦？
+
+這代表您原本 index.html 裡的 Firebase 連線沒有開啟本機離線持久化（Firestore Persistence）。
+
+如果您實測遇到這個狀況，直接跟我說一聲，我再幫您加一小段「自動將最新行程 JSON 備份到手機 localStorage」的離線資料保險絲，就能做到 100% 連文字行程都完全離線可讀！
 </body>
 </html>
